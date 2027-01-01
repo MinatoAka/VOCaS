@@ -56,4 +56,35 @@ fn main() {
 	} else {
 		println('cross: none within 5 bars, price ${side} EMA${prof.ema_fast}')
 	}
+	resists, supports, weeks, sr_ok := sr_block(candles, prof)
+	if sr_ok {
+		println('')
+		println('S&R weekly · ${weeks} weeks · tol ${prof.sr_tol_pct:.1f}% · cluster ${prof.sr_cluster_pct:.1f}%')
+		for i, r in resists {
+			dist := (r.price / last.close - 1) * 100
+			println('  R${i + 1} ${r.price:.0f} (${signed1(dist)}%) touches ${r.count}x')
+		}
+		println('  now ${last.close:.0f}')
+		for i, s in supports {
+			dist := (s.price / last.close - 1) * 100
+			println('  S${i + 1} ${s.price:.0f} (${signed1(dist)}%) touches ${s.count}x')
+		}
+	} else {
+		println('S&R weekly: n/a')
+	}
+	season_rows, months_total, season_ok := seasonality(candles, prof.season_years)
+	if season_ok {
+		println('')
+		println('Seasonality · ${prof.season_years} years · ${months_total} months')
+		for r in season_rows {
+			println('${r.name} μ ${signed1(r.mean_pct)}% m ${signed1(r.med_pct)}% win ${r.win_pct:.0f}% n=${r.n}')
+		}
+	}
+}
+
+fn signed1(v f64) string {
+	if v >= 0 {
+		return '+${v:.1f}'
+	}
+	return '${v:.1f}'
 }
