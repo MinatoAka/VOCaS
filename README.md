@@ -49,9 +49,10 @@ v -cc clang -d use_bundled_libgc -o vocas .   # Termux/proot machines
 
 On this machine the explicit `-cc clang -d use_bundled_libgc` flags
 are needed because the locally built V has no bundled `libgc.a`;
-adjust to your V installation otherwise. `--plain` is the default
-mode; `--idx` / `--us` / `--crypto` select the active market for
-bare tickers (e.g. `./vocas --idx TLKM --plain`). A default
+adjust to your V installation otherwise. `./vocas` opens the TUI
+directly (candles load in the background); `--plain` prints the
+text report instead. `--idx` / `--us` / `--crypto` select the
+active market for bare tickers (e.g. `./vocas --idx TLKM --plain`). A default
 `config.json` (NewChronos defaults) ships in the repo root and is
 loaded automatically when present; edit it or pass `--config PATH`
 for your own copy.

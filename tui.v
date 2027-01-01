@@ -20,6 +20,7 @@ mut:
 	light   bool
 	task    ?&vtui.Task[[]Candle]
 	last_ms i64
+	days    int
 }
 
 fn fmt_int(v ?f64) string {
@@ -76,7 +77,11 @@ fn sysinfo_lines() []string {
 fn build_tree(st &TuiState) vtui.Node {
 	closes := st.candles.map(it.close)
 	window := last_n(closes, st.prof.chart_days)
-	last := st.candles[st.candles.len - 1]
+	last := if st.candles.len > 0 {
+		st.candles[st.candles.len - 1]
+	} else {
+		Candle{ date: '-', close: 0.0 }
+	}
 	mut title := vtui.text_node('VOCaS — ${st.sym.display()}')
 	title.fg = st.theme.accent_fg
 	title.bold = true
@@ -101,7 +106,11 @@ fn build_tree(st &TuiState) vtui.Node {
 		'Cross none (5 bars)'
 	}
 	mut stats := [
-		vtui.text_node('last ${last.date}: ${last.close:.0f} (${side} EMA${st.prof.ema_fast})'),
+		vtui.text_node(if st.candles.len == 0 {
+			'Loading ${st.sym.native}…'
+		} else {
+			'last ${last.date}: ${last.close:.0f} (${side} EMA${st.prof.ema_fast})'
+		}),
 	]
 	for p in st.prof.sma_periods {
 		stats << vtui.text_node('SMA${p}: ${fmt_int(sma_last(closes, p))}')
@@ -175,21 +184,29 @@ fn vtui_ema_last_two(closes []f64, period int) (f64, f64) {
 	return ema_last_two(closes, period)
 }
 
+// start_refresh spawns the background candle fetch (cache-first
+// inside fetch_candles); the result lands via tui_tick polling.
+fn start_refresh(mut st TuiState, announce bool) {
+	native := st.sym.native
+	market := st.sym.market
+	days := st.days
+	prof := st.prof
+	st.task = vtui.spawn_task(fn [native, market, days, prof] () []Candle {
+		sym2 := Symbol{
+			market: market
+			native: native
+		}
+		return fetch_candles(sym2, days, prof) or { return []Candle{} }
+	})
+	if announce {
+		st.toast.show('Refreshing ${native}...')
+	}
+}
+
 fn run_palette_action(mut st TuiState, cmd string) {
 	match cmd {
 		'Refresh data' {
-			native := st.sym.native
-			market := st.sym.market
-			days := 1855
-			prof := st.prof
-			st.task = vtui.spawn_task(fn [native, market, days, prof] () []Candle {
-				sym2 := Symbol{
-					market: market
-					native: native
-				}
-				return fetch_candles(sym2, days, prof) or { return []Candle{} }
-			})
-			st.toast.show('Refreshing ${native}...')
+			start_refresh(mut st, true)
 		}
 		'Toggle theme' {
 			st.light = !st.light
@@ -254,18 +271,20 @@ fn tui_key(mut st TuiState, e &tui.Event) bool {
 	return st.tabs.handle_key(e.code)
 }
 
-// run_tui starts the VOCaS terminal UI on already-fetched candles.
-pub fn run_tui(sym Symbol, prof Profile, candles []Candle, start_light bool) ! {
+// run_tui starts the VOCaS terminal UI immediately; candles load
+// in the background via start_refresh (cache hit or network).
+pub fn run_tui(sym Symbol, prof Profile, days int, start_light bool) ! {
 	mut st := &TuiState{
 		sym:     sym
 		prof:    prof
-		candles: candles
+		days:    days
 		tabs:    vtui.new_tabs_state(['Chart', 'Stats', 'Sysinfo'])
 		palette: vtui.new_command_palette(['Refresh data', 'Toggle theme', 'About VOCaS'])
 		toast:   vtui.new_toast('VOCaS TUI — Ctrl+P for commands')
 		light:   start_light
 		theme:   if start_light { vtui.light_theme() } else { vtui.default_theme() }
 	}
+	start_refresh(mut st, false)
 	mut app := vtui.new_app(fn [st] () vtui.Node { return build_tree(st) })
 	app.title = 'VOCaS'
 	app.auto_focus = true

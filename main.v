@@ -12,15 +12,23 @@ fn fmt_opt(v ?f64) string {
 fn main() {
 	mut active := ''
 	mut symbol := 'BTC'
-	mut want_tui := false
+	mut want_tui := true
 	mut config_path := 'config.json'
 	args := os.args[1..]
 	mut ai := 0
 	for ai < args.len {
 		a := args[ai]
 		match a {
-			'--plain' {}
+			'--plain' { want_tui = false }
 			'--tui' { want_tui = true }
+			'--help', '-h' {
+				println('VOCaS — Vlang Open Crypto and Stock (research port of NewChronos)')
+				println('usage: vocas [symbol] [--tui|--plain] [--idx|--us|--crypto] [--config PATH]')
+				println('  symbol   BTC (default), BBCA.JK, AAPL, BTC/USDT, ...')
+				println('  --tui    interactive terminal UI (default mode)')
+				println('  --plain  text report and exit')
+				exit(0)
+			}
 			'--idx' { active = 'idx' }
 			'--us' { active = 'us' }
 			'--crypto' { active = 'crypto' }
@@ -43,13 +51,15 @@ fn main() {
 		exit(1)
 	}
 	prof := profile_from_config(cfg, sym.market)
+	if want_tui {
+		// TUI opens immediately; candles load in the background
+		// (cache hit or network fetch via the palette refresh task).
+		run_tui(sym, prof, config_days(cfg), cfg.theme == 'light')!
+		return
+	}
 	candles := fetch_candles(sym, config_days(cfg), prof) or {
 		eprintln('error: ${err}')
 		exit(1)
-	}
-	if want_tui {
-		run_tui(sym, prof, candles, cfg.theme == 'light')!
-		return
 	}
 	closes := candles.map(it.close)
 	last := candles[candles.len - 1]

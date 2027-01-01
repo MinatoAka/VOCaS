@@ -30,3 +30,21 @@ fn test_build_tree_shape() {
 	// header, body, footer, palette (empty when closed), toast
 	assert root.children.len == 5
 }
+
+fn test_build_tree_empty_candles_loading() {
+	st := &TuiState{
+		sym: Symbol{
+			market: 'crypto'
+			code:   'BTC'
+			quote:  'IDR'
+			native: 'BTCIDR'
+		}
+		prof:    profile_for('crypto')
+		tabs:    vtui.new_tabs_state(['Chart'])
+		palette: vtui.new_command_palette(['Refresh data'])
+		toast:   vtui.new_toast('hi')
+		theme:   vtui.default_theme()
+	}
+	root := build_tree(st)
+	assert root.children.len == 5
+}
