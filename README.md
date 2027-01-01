@@ -29,7 +29,9 @@ layer (endpoints, response shapes, validation, dedup) is ported.
   ported from `internal/config`; loading a user `config.json` and
   the Go cache file format are not yet ported — VOCaS uses its own
   cache files under `~/.cache/vocas/`.)
-- [ ] **P2** — TUI with v-tui: chart, tabs, sidebar, command palette.
+- [x] **P2** — TUI with v-tui: chart, tabs, sidebar, command palette.
+  (Deliberately not a visual clone of the Go TUI — modern layout
+  with focus ring, animated chart reveal, toast, and palette.)
 - [ ] **P3** — Report completeness (S&R weekly, seasonality),
   toasts/modal polish, findings write-up.
 
@@ -43,6 +45,13 @@ points, `term.ui` limits, build times, binary sizes on Termux).
   of the first `period` values then `k = 2/(period+1)` recurrence,
   cross = strict close-vs-EMA sign change on the latest bar).
   Default profile (all markets): SMA 20/50/200, EMA 20/50.
+- 2027-01-02 — **P2 TUI live** (`--tui`): tmux capture at 100×30
+  shows header, market tabs, eased chart reveal in progress,
+  sparkline, SMA/EMA/cross stats, sidebar (profile + sysinfo:
+  OS/RAM/CPU/uptime from `/proc`), with palette (Ctrl+P: refresh
+  via `spawn_task`, theme toggle, about toast) and toast wired
+  in code and unit-tested. Known cosmetic issue: at 30 rows the
+  footer help row is clipped by content height.
 - 2027-01-02 — **P1 parity vs Go oracle**: BBCA.JK via Yahoo
   matches the Go plain report exactly (market closed since oracle
   run): SMA20 5943.75 vs Go 5.944, EMA20 5891.04 vs 5.891, EMA50

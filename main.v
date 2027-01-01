@@ -12,9 +12,11 @@ fn fmt_opt(v ?f64) string {
 fn main() {
 	mut active := 'crypto'
 	mut symbol := 'BTC'
+	mut want_tui := false
 	for a in os.args[1..] {
 		match a {
 			'--plain' {}
+			'--tui' { want_tui = true }
 			'--idx' { active = 'idx' }
 			'--us' { active = 'us' }
 			'--crypto' { active = 'crypto' }
@@ -29,6 +31,10 @@ fn main() {
 	candles := fetch_candles(sym, 1855, prof) or {
 		eprintln('error: ${err}')
 		exit(1)
+	}
+	if want_tui {
+		run_tui(sym, prof, candles)!
+		return
 	}
 	closes := candles.map(it.close)
 	last := candles[candles.len - 1]
