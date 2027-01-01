@@ -50,11 +50,13 @@ points, `term.ui` limits, build times, binary sizes on Termux).
   returns). BTC SR levels/touches match the Go oracle exactly
   (R1 1196216000 2x, R2 1290198000 1x, S1 781689000 2x);
   seasonality matches to display rounding (three values sit on
-  .x5 boundaries: Go prints half-even, V half-away). Known
-  deviations: BBCA S1/S2 touch counts differ (VOCaS 1x vs oracle
-  2x; prices identical — oracle likely used its on-disk cache
-  vintage), BTC header tol prints profile default 2.0% vs oracle
-  user-config override 1.0%, and the library's 365-candle
+  .x5 boundaries: Go prints half-even, V half-away). Correction
+  (2027-01-02): BBCA S1/S2 touches match the oracle exactly
+  (both 1x) — an earlier version of this entry wrongly claimed
+  oracle 2x from a misread summary; an independent Python replica
+  over both caches reproduces the VOCaS levels/counts. Remaining
+  deviations: BTC header tol prints profile default 2.0% vs
+  oracle user-config override 1.0%, and the library's 365-candle
   seasonality minimum is not enforced (segment rules still guard).
 - 2027-01-02 — **P2 TUI live** (`--tui`): tmux capture at 100×30
   shows header, market tabs, eased chart reveal in progress,
