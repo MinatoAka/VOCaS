@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest an improvement or a new phase/scope item
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What are you trying to do, and what is missing today?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Sketch the change (CLI flag, report section, TUI behavior) and how parity with the Go oracle would be verified.
+    validations:
+      required: true
+  - type: textarea
+    id: parity
+    attributes:
+      label: Parity / oracle check
+      description: How would we confirm the Go NewChronos output matches after the change (same symbol, same session)?
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Anything else relevant.

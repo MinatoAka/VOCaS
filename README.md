@@ -1,98 +1,150 @@
+<div align="center">
+
 # VOCaS — Vlang Open Crypto and Stock
 
-Research port of [NewChronos](https://github.com/MinatoAka/NewChronos)
-(Go) to V, using the [v-tui](https://github.com/MinatoAka/v-tui)
-framework for its terminal UI. The goal is investigation, not a
-product launch: find out how far V can be pushed on a real-world
-application — data fetching, indicator math, config/cache, and a
-full TUI — and document what works, what breaks, and what is missing.
+**A research port of [NewChronos](https://github.com/MinatoAka/NewChronos)
+from Go to V, built on the [v-tui](https://github.com/MinatoAka/v-tui)
+framework — a real-project case study of how far V can go.**
 
-The Go implementation at `/root/NewChronos` is the **oracle**: it is
-not modified by this port. Parity is proven with fixtures and live
-comparisons against the Go binary, never by eyeballing.
+<p>
+  <a href="https://github.com/MinatoAka/VOCaS/actions/workflows/ci.yml"><img src="https://github.com/MinatoAka/VOCaS/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/MinatoAka/VOCaS" alt="License: MIT"></a>
+  <a href="https://github.com/MinatoAka/VOCaS/releases"><img src="https://img.shields.io/github/v/release/MinatoAka/VOCaS" alt="Version"></a>
+  <img src="https://img.shields.io/badge/language-V-5d87bf" alt="Language: V">
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Termux-lightgrey" alt="Platform">
+  <a href="https://saweria.co/AKaAturDompet"><img src="https://img.shields.io/badge/Support-Saweria-orange" alt="Support via Saweria"></a>
+</p>
 
-## Deliberate deviation: no DoH
+</div>
 
-The Go source client resolves hosts via DNS-over-HTTPS
-(`internal/source/client.go`). VOCaS intentionally skips that: it
-uses V's `net.http` default resolver. Everything else in the data
-layer (endpoints, response shapes, validation, dedup) is ported.
+VOCaS maps one crypto symbol (Indodax, IDR/USDT) or one stock
+(IDX/US/universal Yahoo tickers) in a single view: price chart,
+SMA/EMA and crosses, weekly support/resistance, and monthly
+seasonality — the same feature set as the Go original, reimplemented
+in V to probe the language and to document v-tui in a real
+application instead of a toy demo.
 
-## Phases
+> **Research status.** VOCaS is an investigation vehicle, not a
+> production replacement for NewChronos. The Go implementation
+> remains the reference oracle; every number VOCaS prints is
+> verified against it (see *Parity* below). Deliberate deviations
+> are listed under *Limitations*.
 
-- [x] **P0** — CLI `--plain` slice: fetch daily candles (Indodax),
-  compute SMA/EMA/cross, print a plain report; compare with the Go
-  oracle for the same symbol/session. (Full Go report format —
-  chart/S&R/seasonality sections — belongs to P1/P3, see below.)
-- [x] **P1** — All markets: Indodax USDT pairs, IDX and US stocks via
-  Yahoo Finance; config + cache parity. (Built-in profile defaults
-  ported from `internal/config`; loading a user `config.json` and
-  the Go cache file format are not yet ported — VOCaS uses its own
-  cache files under `~/.cache/vocas/`.)
-- [x] **P2** — TUI with v-tui: chart, tabs, sidebar, command palette.
-  (Deliberately not a visual clone of the Go TUI — modern layout
-  with focus ring, animated chart reveal, toast, and palette.)
-- [x] **P3** — Report completeness (S&R weekly, seasonality),
-  toasts/modal polish, findings write-up.
+## Quick start
 
-## Research log
+Build V from source first (there is no usable `v` package on
+Termux; see [vlang.org/install](https://vlang.org/install)), then
+install the v-tui library and build VOCaS:
 
-Findings are recorded here as phases complete (V/toolchain pain
-points, `term.ui` limits, build times, binary sizes on Termux).
+```bash
+v install --git https://github.com/MinatoAka/v-tui
+v -cc clang -d use_bundled_libgc -o vocas .   # Termux/proot machines
 
-- 2026-12-31 — workspace created; calculation semantics ported from
-  `chronos-calc/v2` (`SMA` last-period mean, EMA seeded with the SMA
-  of the first `period` values then `k = 2/(period+1)` recurrence,
-  cross = strict close-vs-EMA sign change on the latest bar).
-  Default profile (all markets): SMA 20/50/200, EMA 20/50.
-- 2027-01-02 — **P3 parity**: S&R + seasonality ported from
-  chronos-calc (weekly aggregation, swing clustering, monthly
-  returns). BTC SR levels/touches match the Go oracle exactly
-  (R1 1196216000 2x, R2 1290198000 1x, S1 781689000 2x);
-  seasonality matches to display rounding (three values sit on
-  .x5 boundaries: Go prints half-even, V half-away). Correction
-  (2027-01-02): BBCA S1/S2 touches match the oracle exactly
-  (both 1x) — an earlier version of this entry wrongly claimed
-  oracle 2x from a misread summary; an independent Python replica
-  over both caches reproduces the VOCaS levels/counts. Remaining
-  deviations: BTC header tol prints profile default 2.0% vs
-  oracle user-config override 1.0%, and the library's 365-candle
-  seasonality minimum is not enforced (segment rules still guard).
-- 2027-01-02 — **P2 TUI live** (`--tui`): tmux capture at 100×30
-  shows header, market tabs, eased chart reveal in progress,
-  sparkline, SMA/EMA/cross stats, sidebar (profile + sysinfo:
-  OS/RAM/CPU/uptime from `/proc`), with palette (Ctrl+P: refresh
-  via `spawn_task`, theme toggle, about toast) and toast wired
-  in code and unit-tested. Known cosmetic issue: at 30 rows the
-  footer help row is clipped by content height.
-- 2027-01-02 — **P1 parity vs Go oracle**: BBCA.JK via Yahoo
-  matches the Go plain report exactly (market closed since oracle
-  run): SMA20 5943.75 vs Go 5.944, EMA20 5891.04 vs 5.891, EMA50
-  5802.22 vs 5.802, Bullish, no fresh cross, last close 6050.
-  BTC/USDT via Indodax also live (1856 candles). Yahoo findings:
-  the chart endpoint answers HTTP 429 from this network until a
-  session cookie is primed from `finance.yahoo.com` (verified
-  with curl; Go oracle gets this from its browser transport) —
-  VOCaS primes cookies the same way via `Set-Cookie` extraction.
-  Adjclose scaling, gmtoffset dates, query1→query2 fallback, and
-  profile routing (ParseFor) ported from the Go sources.
-- 2027-01-02 — Fork-V API deltas found while porting P1 (all
-  compile-verified hard errors, not warnings): `if x := f(); cond`
-  init syntax is unsupported (restructure to plain assignment);
-  `u8.ascii_chr()` does not exist (iterate runes instead);
-  `string.parse_i64()` / `string.dir()` do not exist (use
-  `i64(s.int())` / `os.dir(path)`); `os.mkdir_all` takes an
-  explicit `MkdirParams`; `string.last_index` returns `?int`.
-  `Time` has `year/month/day` fields and `local_to_utc()`, no
-  `utc()`/`ymd()`. `v vet` alone does **not** surface the parse
-  error — only `v fmt`/compile does.
-- 2027-01-01 — **P0 parity vs Go oracle (BTC/IDR, same-day runs)**:
-  1856 candles (2021-12-03..2027-01-01) both sides; SMA20/50/200 and
-  EMA20/50 agree to within the intraday drift of the still-running
-  last candle — deltas equal Δclose/period (SMA) and Δclose·k (EMA)
-  to the rupiah, trend Bearish both, cross golden 2 bars ago both.
-  V findings: struct attributes are `@[json: 'Field']` (backtick
-  form is a hard error); `time.Time` has no `utc()`/`ymd()` (use
-  fields + `local_to_utc()`); json2 lenient mode decodes the
-  string-or-number Volume into `f64`; cold Termux compile of the
-  test binary took ~240 s comptime (detached build required).
+./vocas BTC --plain          # crypto report (Indodax)
+./vocas BBCA.JK --plain      # IDX stock (Yahoo Finance)
+./vocas 'BTC/USDT' --plain   # USDT pair
+./vocas BBCA.JK --config ./config.json --plain  # NewChronos-compatible user config
+./vocas BTC --tui            # interactive TUI (Ctrl+P: command palette)
+```
+
+On this machine the explicit `-cc clang -d use_bundled_libgc` flags
+are needed because the locally built V has no bundled `libgc.a`;
+adjust to your V installation otherwise. `--plain` is the default
+mode; `--idx` / `--us` / `--crypto` select the active market for
+bare tickers (e.g. `./vocas --idx TLKM --plain`).
+
+In the TUI: Tab cycles focus, Ctrl+P opens the command palette
+(refresh data in the background, toggle light/dark theme), Q or
+Esc quits, and text selection/hyperlinks work throughout.
+
+## What is implemented
+
+| Phase | Scope |
+|-------|-------|
+| P0 | Plain CLI slice: Indodax daily candles, SMA/EMA/cross |
+| P1 | All markets (Indodax USDT, Yahoo IDX/US/universal), profiles, on-disk cache |
+| P2 | TUI on v-tui: animated chart, tabs, sidebar sysinfo, command palette, toast |
+| P3 | Weekly S&R and monthly seasonality in the plain report |
+
+## Architecture
+
+| File | Role (mirrors the Go oracle's layering) |
+|------|------------------------------------------|
+| `fetch.v` | Indodax client (`history_v2` daily candles, validation, dedup) |
+| `yahoo.v` | Yahoo Finance client (adjclose scaling, exchange-tz dates, cookie priming) |
+| `market.v` | Symbol parsing/routing (`ParseFor` semantics: suffixes win over the active market) |
+| `calc.v` | Indicator core ported from `chronos-calc`: SMA, EMA (SMA-seeded), trend, cross |
+| `sr.v` | Weekly aggregation, swing clustering, support/resistance |
+| `season.v` | Monthly-return seasonality statistics |
+| `profile.v` | Built-in profile defaults (SMA 20/50/200, EMA 20/50, tolerances, cache TTL) |
+| `cache.v` | `~/.cache/vocas/` candle cache with per-profile TTL |
+| `main.v` | CLI entry point and plain report |
+| `tui.v` | v-tui frontend: chart, tabs, sidebar, palette, toast, async refresh |
+
+## Parity, verified against the Go oracle
+
+Same-day live runs of both binaries agree on the numbers that
+matter (differences are intraday drift on the still-running last
+candle, and display rounding on exact .x5 boundaries):
+
+- **BBCA.JK** (market closed, data frozen): SMA20 5943.75, EMA20
+  5891.04, EMA50 5802.22, trend Bullish, no fresh cross, last close
+  6050 — identical to the Go report to its printed precision.
+  S&R levels R1 6200 / R2 6343 / S1 5940 / S2 5726 with matching
+  touch counts (1x each).
+- **BTC/IDR**: 1856 candles over the same range; SMA/EMA deltas
+  between the two runs equal Δclose/period and Δclose·k exactly;
+  cross golden 2 bars ago in both. S&R levels and touches match
+  exactly (R1 1196216000 2x, R2 1290198000 1x, S1 781689000 2x).
+
+15 unit tests cover parsing, profiles, calculation seeds/crosses,
+weekly aggregation, swing clustering, seasonality statistics, and
+the TUI scene shape.
+
+## Limitations and deliberate deviations
+
+- **No DoH.** The Go client resolves via DNS-over-HTTPS; VOCaS
+  uses `net.http`'s default resolver by design.
+- **Yahoo needs a primed session cookie.** The chart endpoint
+  answers HTTP 429 from some networks until a cookie is obtained
+  from `finance.yahoo.com`; VOCaS primes it the way the Go
+  browser transport does.
+- **User config subset.** A NewChronos-compatible `config.json`
+  (cwd or `--config PATH`) overrides the built-in NewChronos
+  defaults field by field (active market, theme, history window,
+  profile parameters). Go-only fields (keybind overrides, cache
+  path, HTTP timeout) are not yet honored.
+- **Own cache format** under `~/.cache/vocas/` (not Go-compatible).
+- **Display-only differences:** the TUI is intentionally a modern
+  v-tui layout, not a visual clone of the Go Bubble Tea UI; at
+  30-row terminals the footer help row can be clipped.
+- Inherits v-tui's platform limits: Linux/Termux supported,
+  Windows best-effort, macOS untested.
+
+## Research log (selected findings)
+
+- The Go oracle's calculation library (`chronos-calc/v2`) ports
+  cleanly: SMA-seeded EMA, strict close-vs-EMA crosses, swing
+  clustering by midpoint — semantics verified to the rupiah.
+- This V fork differs from textbook V in several APIs (struct
+  attributes are `@[json: 'Field']`; no `if x := f(); cond` init
+  syntax; no `u8.ascii_chr()` / `string.parse_i64()` /
+  `string.dir()`; `os.mkdir_all` takes explicit params;
+  `string.last_index` returns `?int`; `time.Time` exposes
+  `year/month/day` fields plus `local_to_utc()`, no `utc()`/`ymd()`;
+  no `float64` alias). Each was a hard compile error, found and
+  worked around.
+- Cold compiles on Termux are minutes-long and memory-heavy:
+  build/test locally in detached sessions, and expect occasional
+  V module-cache corruption (`multi_return_*` C errors) after
+  interrupted builds — purge the cache and rebuild.
+- User config: a NewChronos-compatible `config.json` (cwd or
+  `--config`) layers over the built-in NewChronos defaults;
+  verified live — with the oracle's own config in place, VOCaS
+  prints the same `tol 1.0%` header and S&R levels as the Go
+  binary.
+
+## License
+
+MIT — see [LICENSE](LICENSE). The Go oracle
+[NewChronos](https://github.com/MinatoAka/NewChronos) is also MIT.

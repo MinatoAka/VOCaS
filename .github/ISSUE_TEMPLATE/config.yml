@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Go oracle (NewChronos)
+    url: https://github.com/MinatoAka/NewChronos
+    about: The reference implementation VOCaS ports — check behavior there first
+  - name: v-tui framework
+    url: https://github.com/MinatoAka/v-tui
+    about: The TUI framework VOCaS builds on (framework bugs belong there)

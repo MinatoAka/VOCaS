@@ -255,7 +255,7 @@ fn tui_key(mut st TuiState, e &tui.Event) bool {
 }
 
 // run_tui starts the VOCaS terminal UI on already-fetched candles.
-pub fn run_tui(sym Symbol, prof Profile, candles []Candle) ! {
+pub fn run_tui(sym Symbol, prof Profile, candles []Candle, start_light bool) ! {
 	mut st := &TuiState{
 		sym:     sym
 		prof:    prof
@@ -263,7 +263,8 @@ pub fn run_tui(sym Symbol, prof Profile, candles []Candle) ! {
 		tabs:    vtui.new_tabs_state(['Chart', 'Stats', 'Sysinfo'])
 		palette: vtui.new_command_palette(['Refresh data', 'Toggle theme', 'About VOCaS'])
 		toast:   vtui.new_toast('VOCaS TUI — Ctrl+P for commands')
-		theme:   vtui.default_theme()
+		light:   start_light
+		theme:   if start_light { vtui.light_theme() } else { vtui.default_theme() }
 	}
 	mut app := vtui.new_app(fn [st] () vtui.Node { return build_tree(st) })
 	app.title = 'VOCaS'

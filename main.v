@@ -10,30 +10,45 @@ fn fmt_opt(v ?f64) string {
 }
 
 fn main() {
-	mut active := 'crypto'
+	mut active := ''
 	mut symbol := 'BTC'
 	mut want_tui := false
-	for a in os.args[1..] {
+	mut config_path := 'config.json'
+	args := os.args[1..]
+	mut ai := 0
+	for ai < args.len {
+		a := args[ai]
 		match a {
 			'--plain' {}
 			'--tui' { want_tui = true }
 			'--idx' { active = 'idx' }
 			'--us' { active = 'us' }
 			'--crypto' { active = 'crypto' }
+			'--config' {
+				ai++
+				if ai < args.len {
+					config_path = args[ai]
+				}
+			}
 			else { symbol = a }
 		}
+		ai++
+	}
+	cfg := load_user_config(config_path)
+	if active.len == 0 {
+		active = cfg.market
 	}
 	sym := parse_symbol_for(active, symbol) or {
 		eprintln('error: ${err}')
 		exit(1)
 	}
-	prof := profile_for(sym.market)
-	candles := fetch_candles(sym, 1855, prof) or {
+	prof := profile_from_config(cfg, sym.market)
+	candles := fetch_candles(sym, config_days(cfg), prof) or {
 		eprintln('error: ${err}')
 		exit(1)
 	}
 	if want_tui {
-		run_tui(sym, prof, candles)!
+		run_tui(sym, prof, candles, cfg.theme == 'light')!
 		return
 	}
 	closes := candles.map(it.close)
