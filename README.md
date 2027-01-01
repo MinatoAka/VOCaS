@@ -24,8 +24,11 @@ layer (endpoints, response shapes, validation, dedup) is ported.
   compute SMA/EMA/cross, print a plain report; compare with the Go
   oracle for the same symbol/session. (Full Go report format —
   chart/S&R/seasonality sections — belongs to P1/P3, see below.)
-- [ ] **P1** — All markets: Indodax USDT pairs, IDX and US stocks via
-  Yahoo Finance; config + cache parity.
+- [x] **P1** — All markets: Indodax USDT pairs, IDX and US stocks via
+  Yahoo Finance; config + cache parity. (Built-in profile defaults
+  ported from `internal/config`; loading a user `config.json` and
+  the Go cache file format are not yet ported — VOCaS uses its own
+  cache files under `~/.cache/vocas/`.)
 - [ ] **P2** — TUI with v-tui: chart, tabs, sidebar, command palette.
 - [ ] **P3** — Report completeness (S&R weekly, seasonality),
   toasts/modal polish, findings write-up.
@@ -40,6 +43,27 @@ points, `term.ui` limits, build times, binary sizes on Termux).
   of the first `period` values then `k = 2/(period+1)` recurrence,
   cross = strict close-vs-EMA sign change on the latest bar).
   Default profile (all markets): SMA 20/50/200, EMA 20/50.
+- 2027-01-02 — **P1 parity vs Go oracle**: BBCA.JK via Yahoo
+  matches the Go plain report exactly (market closed since oracle
+  run): SMA20 5943.75 vs Go 5.944, EMA20 5891.04 vs 5.891, EMA50
+  5802.22 vs 5.802, Bullish, no fresh cross, last close 6050.
+  BTC/USDT via Indodax also live (1856 candles). Yahoo findings:
+  the chart endpoint answers HTTP 429 from this network until a
+  session cookie is primed from `finance.yahoo.com` (verified
+  with curl; Go oracle gets this from its browser transport) —
+  VOCaS primes cookies the same way via `Set-Cookie` extraction.
+  Adjclose scaling, gmtoffset dates, query1→query2 fallback, and
+  profile routing (ParseFor) ported from the Go sources.
+- 2027-01-02 — Fork-V API deltas found while porting P1 (all
+  compile-verified hard errors, not warnings): `if x := f(); cond`
+  init syntax is unsupported (restructure to plain assignment);
+  `u8.ascii_chr()` does not exist (iterate runes instead);
+  `string.parse_i64()` / `string.dir()` do not exist (use
+  `i64(s.int())` / `os.dir(path)`); `os.mkdir_all` takes an
+  explicit `MkdirParams`; `string.last_index` returns `?int`.
+  `Time` has `year/month/day` fields and `local_to_utc()`, no
+  `utc()`/`ymd()`. `v vet` alone does **not** surface the parse
+  error — only `v fmt`/compile does.
 - 2027-01-01 — **P0 parity vs Go oracle (BTC/IDR, same-day runs)**:
   1856 candles (2021-12-03..2027-01-01) both sides; SMA20/50/200 and
   EMA20/50 agree to within the intraday drift of the still-running

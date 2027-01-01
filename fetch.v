@@ -78,6 +78,12 @@ pub fn fetch_indodax_candles(native string, days int) ![]Candle {
 		}
 	}
 	sort_candles(mut candles)
+	return dedup_candles(candles)
+}
+
+// dedup_candles collapses same-date rows keeping the last one,
+// mirroring the Go sources' dedup pass.
+pub fn dedup_candles(candles []Candle) []Candle {
 	mut dedup := []Candle{}
 	for c in candles {
 		if dedup.len > 0 && dedup[dedup.len - 1].date == c.date {

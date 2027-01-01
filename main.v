@@ -2,21 +2,6 @@ module main
 
 import os
 
-// parse_symbol maps a user symbol to its Indodax native pair.
-// 'BTC' -> BTCIDR, 'BTC/USDT' and 'BTCUSDT' -> BTCUSDT.
-fn parse_symbol(arg string) (string, string, string) {
-	s := arg.to_upper().replace('/', '')
-	mut quote := 'IDR'
-	mut base := s
-	if s.ends_with('USDT') {
-		quote = 'USDT'
-		base = s[..s.len - 4]
-	} else if s.ends_with('IDR') {
-		base = s[..s.len - 3]
-	}
-	return base, quote, '${base}${quote}'
-}
-
 fn fmt_opt(v ?f64) string {
 	if x := v {
 		return '${x:.2f}'
@@ -25,30 +10,44 @@ fn fmt_opt(v ?f64) string {
 }
 
 fn main() {
-	args := os.args[1..].filter(it != '--plain')
-	sym := if args.len > 0 { args[0] } else { 'BTC' }
-	base, quote, native := parse_symbol(sym)
-	candles := fetch_indodax_candles(native, 1855) or {
+	mut active := 'crypto'
+	mut symbol := 'BTC'
+	for a in os.args[1..] {
+		match a {
+			'--plain' {}
+			'--idx' { active = 'idx' }
+			'--us' { active = 'us' }
+			'--crypto' { active = 'crypto' }
+			else { symbol = a }
+		}
+	}
+	sym := parse_symbol_for(active, symbol) or {
+		eprintln('error: ${err}')
+		exit(1)
+	}
+	prof := profile_for(sym.market)
+	candles := fetch_candles(sym, 1855, prof) or {
 		eprintln('error: ${err}')
 		exit(1)
 	}
 	closes := candles.map(it.close)
 	last := candles[candles.len - 1]
-	println('VOCaS plain report — ${base}/${quote} (Indodax, daily)')
+	source_id := if sym.market == 'crypto' { 'Indodax' } else { 'Yahoo' }
+	println('VOCaS plain report — ${sym.display()} (${source_id}, daily, profile ${prof.name})')
 	println('candles: ${candles.len} (${candles[0].date} .. ${last.date})')
 	println('last close (${last.date}): ${last.close:.2f}')
-	println('SMA20: ${fmt_opt(sma_last(closes, 20))}')
-	println('SMA50: ${fmt_opt(sma_last(closes, 50))}')
-	println('SMA200: ${fmt_opt(sma_last(closes, 200))}')
-	_, ema20 := ema_last_two(closes, 20)
-	_, ema50 := ema_last_two(closes, 50)
-	trend := ema_trend(closes, 20, 50)
-	println('EMA20: ${ema20:.2f}  EMA50: ${ema50:.2f}  trend: ${trend}')
-	kind, ago := cross_fresh(closes, 20)
-	side := if last.close >= ema20 { 'above' } else { 'below' }
+	for p in prof.sma_periods {
+		println('SMA${p}: ${fmt_opt(sma_last(closes, p))}')
+	}
+	_, ema_fast := ema_last_two(closes, prof.ema_fast)
+	_, ema_slow := ema_last_two(closes, prof.ema_slow)
+	trend := ema_trend(closes, prof.ema_fast, prof.ema_slow)
+	println('EMA${prof.ema_fast}: ${ema_fast:.2f}  EMA${prof.ema_slow}: ${ema_slow:.2f}  trend: ${trend}')
+	kind, ago := cross_fresh(closes, prof.ema_fast)
+	side := if last.close >= ema_fast { 'above' } else { 'below' }
 	if kind.len > 0 {
-		println('cross: ${kind} ${ago} bar(s) ago, price ${side} EMA20')
+		println('cross: ${kind} ${ago} bar(s) ago, price ${side} EMA${prof.ema_fast}')
 	} else {
-		println('cross: none within 5 bars, price ${side} EMA20')
+		println('cross: none within 5 bars, price ${side} EMA${prof.ema_fast}')
 	}
 }
