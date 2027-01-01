@@ -147,6 +147,14 @@ the TUI scene shape.
   verified live — with the oracle's own config in place, VOCaS
   prints the same `tol 1.0%` header and S&R levels as the Go
   binary.
+- Cross-building for native Termux from glibc proot failed at
+  link time both ways tried (2027-01-02): `musl-gcc` pulls glibc
+  `libgcc.a` (`__getauxval` undefined under musl), and
+  `clang --target=aarch64-linux-musl -static` lacks `crtbeginT.o`
+  in this sysroot. The reliable route is building V itself inside
+  Termux (Bionic clang) and compiling there — proot-produced
+  binaries are glibc programs (`/lib/ld-linux-aarch64.so.1`) and
+  will not exec on stock Termux.
 
 ## License
 
