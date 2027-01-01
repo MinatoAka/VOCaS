@@ -1,0 +1,44 @@
+{
+  "market": "crypto",
+  "profile": "crypto",
+  "theme": "dark",
+  "history_days": 1855,
+  "profiles": {
+    "crypto": {
+      "symbols": ["BTC/IDR", "ETH/IDR", "SOL/IDR"],
+      "sma": [20, 50, 200],
+      "ema_fast": 20,
+      "ema_slow": 50,
+      "sr_weeks": 52,
+      "sr_tolerance_pct": 2,
+      "sr_cluster_tolerance_pct": 2,
+      "chart_days": 90,
+      "season_years": 5,
+      "cache_ttl_minutes": 5
+    },
+    "stock": {
+      "symbols": ["BBCA.JK", "BBRI.JK", "TLKM.JK"],
+      "sma": [20, 50, 200],
+      "ema_fast": 20,
+      "ema_slow": 50,
+      "sr_weeks": 52,
+      "sr_tolerance_pct": 1,
+      "sr_cluster_tolerance_pct": 1,
+      "chart_days": 90,
+      "season_years": 5,
+      "cache_ttl_minutes": 60
+    },
+    "us": {
+      "symbols": ["AAPL", "MSFT", "NVDA"],
+      "sma": [20, 50, 200],
+      "ema_fast": 20,
+      "ema_slow": 50,
+      "sr_weeks": 52,
+      "sr_tolerance_pct": 1,
+      "sr_cluster_tolerance_pct": 1,
+      "chart_days": 90,
+      "season_years": 5,
+      "cache_ttl_minutes": 60
+    }
+  }
+}
