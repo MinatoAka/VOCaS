@@ -154,7 +154,13 @@ the TUI scene shape.
   in this sysroot. The reliable route is building V itself inside
   Termux (Bionic clang) and compiling there — proot-produced
   binaries are glibc programs (`/lib/ld-linux-aarch64.so.1`) and
-  will not exec on stock Termux.
+  will not exec on stock Termux. A third route also failed: V's
+  `-os android -arch arm64` cross build with Termux clang links
+  (`-landroid`, interpreter `/system/bin/linker64`) and even
+  execs, but the console `main()` never runs (zero bytes of
+  output, exit 0) because the Android target expects an app
+  entry point, and it builds without GC. Build V natively in
+  Termux instead.
 
 ## License
 
