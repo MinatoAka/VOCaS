@@ -6,6 +6,7 @@ import os
 // RawProfile mirrors the Go rawProfile JSON shape (omitempty
 // semantics: zero/absent fields keep the built-in defaults).
 struct RawProfile {
+	symbols                 []string @[json: 'symbols']
 	sma                     []int  @[json: 'sma']
 	ema_fast                int    @[json: 'ema_fast']
 	ema_slow                int    @[json: 'ema_slow']
@@ -72,6 +73,9 @@ pub fn profile_from_config(cfg UserConfig, market string) Profile {
 	}
 	if pname in cfg.profiles {
 		raw := cfg.profiles[pname]
+		if raw.symbols.len > 0 {
+			prof.symbols = raw.symbols
+		}
 		if raw.sma.len > 0 {
 			prof.sma_periods = raw.sma
 		}

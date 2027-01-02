@@ -147,6 +147,12 @@ the TUI scene shape.
   verified live — with the oracle's own config in place, VOCaS
   prints the same `tol 1.0%` header and S&R levels as the Go
   binary.
+- TUI operability (2027-01-02): sidebar now lists the profile's
+  symbols from config (▸ marks the active one), `N`/`B` cycle
+  symbols, the Crypto/IDX/US tabs actually switch market (each
+  loads its first configured symbol), and the sidebar carries
+  S&R + top-3 seasonality lines — all verified by tmux capture
+  (BTC → ETH via N, → BBCA via the IDX tab).
 - Cross-building for native Termux from glibc proot failed at
   link time both ways tried (2027-01-02): `musl-gcc` pulls glibc
   `libgcc.a` (`__getauxval` undefined under musl), and

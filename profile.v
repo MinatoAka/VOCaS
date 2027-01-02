@@ -5,6 +5,7 @@ module main
 pub struct Profile {
 pub mut:
 	name           string
+	symbols        []string
 	sma_periods    []int
 	ema_fast       int
 	ema_slow       int
@@ -22,6 +23,7 @@ pub fn profile_for(market string) Profile {
 		'idx', 'us' {
 			return Profile{
 				name:           market
+				symbols:        if market == 'idx' { ['BBCA.JK', 'BBRI.JK', 'TLKM.JK'] } else { ['AAPL', 'MSFT', 'NVDA'] }
 				sma_periods:    [20, 50, 200]
 				ema_fast:       20
 				ema_slow:       50
@@ -36,6 +38,7 @@ pub fn profile_for(market string) Profile {
 		else {
 			return Profile{
 				name:           'crypto'
+				symbols:        ['BTC/IDR', 'ETH/IDR', 'SOL/IDR']
 				sma_periods:    [20, 50, 200]
 				ema_fast:       20
 				ema_slow:       50
