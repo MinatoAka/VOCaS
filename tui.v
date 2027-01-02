@@ -25,6 +25,23 @@ mut:
 	symbols []string
 	sr_lines []string
 	season_lines []string
+	term_w  int = 80
+	term_h  int = 24
+}
+
+// chart_dims picks chart width/height and sidebar visibility from
+// the last known terminal size so the layout stays usable on
+// narrow phone terminals (sidebar hides below 64 columns).
+fn chart_dims(term_w int, term_h int) (int, int, bool) {
+	mut w := 48
+	if term_w < 72 {
+		w = 32
+	}
+	if term_w < 56 {
+		w = 24
+	}
+	h := if term_h <= 24 { 6 } else { 8 }
+	return w, h, term_w >= 64
 }
 
 fn last_n(closes []f64, n int) []f64 {
@@ -119,6 +136,7 @@ fn build_tree(st &TuiState) vtui.Node {
 	stats << vtui.text_node(if sma_parts.len > 0 { sma_parts.join('   ') } else { 'SMA —' })
 	stats << vtui.text_node('EMA${st.prof.ema_fast}: ${ema_fast:.0f}  EMA${st.prof.ema_slow}: ${ema_slow:.0f}  ${trend}')
 	stats << vtui.text_node(cross_text)
+	cw, chh, show_side := chart_dims(st.term_w, st.term_h)
 	main_col := vtui.container_node(vtui.Layout{
 		direction: .column
 		grow:      1
@@ -126,8 +144,8 @@ fn build_tree(st &TuiState) vtui.Node {
 		gap:       1
 	}, [
 		vtui.tabs_node_t(st.tabs, st.theme),
-		vtui.chart_state_node_t(st.chart, window, 48, 8, st.theme),
-		vtui.sparkline_node_t(window, 48, st.theme),
+		vtui.chart_state_node_t(st.chart, window, cw, chh, st.theme),
+		vtui.sparkline_node_t(window, cw, st.theme),
 		vtui.container_node(vtui.Layout{ direction: .column }, stats),
 	])
 
@@ -182,12 +200,16 @@ fn build_tree(st &TuiState) vtui.Node {
 		gap:       0
 	}, tui.Color{ r: 40, g: 44, b: 52 }, side_rows)
 
+	mut body_children := [main_col]
+	if show_side {
+		body_children << sidebar
+	}
 	body := vtui.container_node(vtui.Layout{
 		direction: .row
 		grow:      1
 		padding:   1
 		gap:       1
-	}, [main_col, sidebar])
+	}, body_children)
 
 	footer := vtui.box(vtui.Layout{
 		direction: .row
@@ -195,16 +217,23 @@ fn build_tree(st &TuiState) vtui.Node {
 		padding:   1
 		align:     .center
 	}, st.theme.accent, [
-		vtui.help_node_t(['Ctrl+P palette', 'N/B symbol', 'Tab focus', 'Q quit'], st.theme),
+		vtui.help_node_t(['Ctrl+P palette', '1/2/3 profile', 'N/B symbol', 'Tab focus', 'Q quit'], st.theme),
 	])
 
 	mut palette := vtui.command_palette_node_t(st.palette, st.theme)
 	palette.layout.absolute = true
-	palette.layout.offset_x = 24
-	palette.layout.offset_y = 9
-	mut toast := vtui.toast_node_t(st.toast, 46, st.theme)
+	palette.layout.offset_x = if st.term_w >= 80 { 24 } else { 8 }
+	palette.layout.offset_y = if st.term_h >= 28 { 9 } else { 5 }
+	mut toast_w := 46
+	if st.term_w < 80 {
+		toast_w = st.term_w - 16
+		if toast_w < 20 {
+			toast_w = 20
+		}
+	}
+	mut toast := vtui.toast_node_t(st.toast, toast_w, st.theme)
 	toast.layout.absolute = true
-	toast.layout.offset_x = 30
+	toast.layout.offset_x = if st.term_w >= 80 { 30 } else { 6 }
 	toast.layout.offset_y = 2
 
 	return vtui.box(vtui.Layout{
@@ -333,20 +362,83 @@ fn switch_market(mut st TuiState) {
 	load_symbol(mut st, sym2, prof2)
 }
 
-fn run_palette_action(mut st TuiState, cmd string) {
-	match cmd {
-		'Refresh data' {
-			start_refresh(mut st, true)
-		}
-		'Toggle theme' {
-			st.light = !st.light
-			st.theme = if st.light { vtui.light_theme() } else { vtui.default_theme() }
-			st.toast.show('Theme: ${if st.light { 'light' } else { 'dark' }}')
-		}
-		else {
-			st.toast.show('VOCaS — research port of NewChronos (P2 TUI)')
-		}
+// switch_to_market moves to another profile market (crypto/idx/us),
+// syncs the tabs selection, and loads its first configured symbol.
+fn switch_to_market(mut st TuiState, m string) {
+	st.tabs.set_selected(market_index(m))
+	if st.sym.market == m {
+		return
 	}
+	prof2 := profile_from_config(st.cfg, m)
+	if prof2.symbols.len == 0 {
+		return
+	}
+	sym2 := parse_symbol_for(m, prof2.symbols[0]) or { return }
+	load_symbol(mut st, sym2, prof2)
+}
+
+// palette_commands builds the live command list: profile switches
+// and one jump entry per symbol in the current profile.
+fn palette_commands(st &TuiState) []string {
+	mut cmds := ['Refresh data', 'Clear cache', 'Toggle theme', 'Profile: Crypto', 'Profile: IDX', 'Profile: US']
+	for entry in st.symbols {
+		s2 := parse_symbol_for(st.sym.market, entry) or { continue }
+		cmds << 'Symbol: ${s2.display()}'
+	}
+	cmds << 'About VOCaS'
+	cmds << 'Quit'
+	return cmds
+}
+
+fn open_palette(mut st TuiState) {
+	st.palette.commands = palette_commands(&st)
+	st.palette.open()
+}
+
+fn run_palette_action(mut st TuiState, cmd string) {
+	if cmd == 'Refresh data' {
+		start_refresh(mut st, true)
+		return
+	}
+	if cmd == 'Clear cache' {
+		os.rm(cache_file_path(st.sym.native))
+		st.toast.show('Cache cleared — refreshing')
+		start_refresh(mut st, false)
+		return
+	}
+	if cmd == 'Toggle theme' {
+		st.light = !st.light
+		st.theme = if st.light { vtui.light_theme() } else { vtui.default_theme() }
+		st.toast.show('Theme: ${if st.light { 'light' } else { 'dark' }}')
+		return
+	}
+	if cmd == 'Profile: Crypto' {
+		switch_to_market(mut st, 'crypto')
+		return
+	}
+	if cmd == 'Profile: IDX' {
+		switch_to_market(mut st, 'idx')
+		return
+	}
+	if cmd == 'Profile: US' {
+		switch_to_market(mut st, 'us')
+		return
+	}
+	if cmd == 'Quit' {
+		exit(0)
+	}
+	if cmd.starts_with('Symbol: ') {
+		target := cmd['Symbol: '.len..]
+		for entry in st.symbols {
+			s2 := parse_symbol_for(st.sym.market, entry) or { continue }
+			if s2.display() == target {
+				load_symbol(mut st, s2, st.prof)
+				break
+			}
+		}
+		return
+	}
+	st.toast.show('VOCaS — research port of NewChronos (P2 TUI)')
 }
 
 fn tui_tick(mut st TuiState, elapsed i64) bool {
@@ -393,7 +485,7 @@ fn tui_key(mut st TuiState, e &tui.Event) bool {
 		return handled
 	}
 	if e.code == .p && e.modifiers.has(.ctrl) {
-		st.palette.open()
+		open_palette(mut st)
 		return true
 	}
 	if e.code == .n {
@@ -402,6 +494,18 @@ fn tui_key(mut st TuiState, e &tui.Event) bool {
 	}
 	if e.code == .b {
 		cycle_symbol(mut st, -1)
+		return true
+	}
+	if e.code == ._1 {
+		switch_to_market(mut st, 'crypto')
+		return true
+	}
+	if e.code == ._2 {
+		switch_to_market(mut st, 'idx')
+		return true
+	}
+	if e.code == ._3 {
+		switch_to_market(mut st, 'us')
 		return true
 	}
 	before := st.tabs.selected
@@ -437,6 +541,10 @@ pub fn run_tui(sym Symbol, prof Profile, days int, start_light bool, cfg UserCon
 	app.auto_focus = true
 	app.focus_ring = true
 	app.text_select = true
+	app.on_resize = fn [mut st] (w int, h int) {
+		st.term_w = w
+		st.term_h = h
+	}
 	app.on_tick = fn [mut st] (elapsed i64, _ i64) bool { return tui_tick(mut st, elapsed) }
 	app.on_key = fn [mut st] (e &tui.Event) bool { return tui_key(mut st, e) }
 	app.run()!

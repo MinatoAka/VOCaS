@@ -31,6 +31,32 @@ fn test_build_tree_shape() {
 	assert root.children.len == 5
 }
 
+fn test_palette_commands_include_profiles_and_symbols() {
+	st := &TuiState{
+		sym: Symbol{
+			market: 'crypto'
+			code:   'BTC'
+			quote:  'IDR'
+			native: 'BTCIDR'
+		}
+		prof:    profile_for('crypto')
+		symbols: ['BTC/IDR', 'ETH/IDR', 'SOL/IDR']
+		tabs:    vtui.new_tabs_state(['Crypto', 'IDX', 'US'])
+		palette: vtui.new_command_palette(['Refresh data'])
+		theme:   vtui.default_theme()
+	}
+	cmds := palette_commands(st)
+	assert 'Profile: IDX' in cmds
+	assert 'Profile: US' in cmds
+	assert 'Symbol: ETH/IDR' in cmds
+	assert 'Clear cache' in cmds
+	assert 'Quit' in cmds
+	cw, chh, wide := chart_dims(100, 30)
+	assert cw == 48 && chh == 8 && wide
+	cw2, chh2, wide2 := chart_dims(50, 20)
+	assert cw2 == 24 && chh2 == 6 && !wide2
+}
+
 fn test_market_and_symbol_helpers() {
 	assert market_index('crypto') == 0 && market_index('idx') == 1 && market_index('us') == 2
 	assert market_at(1) == 'idx' && market_at(2) == 'us' && market_at(9) == 'crypto'
