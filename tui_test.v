@@ -115,14 +115,17 @@ fn test_suggestion_name_catalog() {
 	assert suggestion_name('us', 'XXXX') == ''
 }
 
-fn test_stat_val_compact_decimals() {
-	assert stat_val(873260000.0, true) == '873.3M'
-	assert stat_val(1234567890.0, true) == '1.23B'
-	assert stat_val(1234567.0, true) == '1.2M'
-	assert stat_val(1500.0, true) == '1500'
-	assert stat_val(15000.0, true) == '15.0K'
-	assert stat_val(999.0, true) == '999'
-	assert stat_val(873250000.0, false) == '873250000'
+fn test_nominal_formats() {
+	assert fmt_full(1234567.0) == '1.234.567'
+	assert fmt_full(999.0) == '999'
+	assert fmt_full(0.0) == '0'
+	assert fmt_idr(873250000.0) == 'Rp 873.250.000'
+	assert fmt_usd(337.5) == '$337.50'
+	assert fmt_usd(67000.5) == '$67,000.50'
+	assert fmt_usd(1.05) == '$1.05'
+	assert cur_fmt('IDR', 1500.0) == 'Rp 1.500'
+	assert cur_fmt('USD', 1500.0) == '$1,500.00'
+	assert cur_fmt('USDT', 1.5) == '$1.50'
 }
 
 fn test_spark_str_edges() {

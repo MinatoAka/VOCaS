@@ -149,7 +149,7 @@ fn sysinfo_lines() []string {
 		}
 	}
 	if total_kb > 0 {
-		lines << 'RAM ${(total_kb - avail_kb) / 1024} / ${total_kb / 1024} MB'
+		lines << 'RAM ${fmt_full(f64((total_kb - avail_kb) / 1024))} / ${fmt_full(f64(total_kb / 1024))} MB'
 	}
 	cpuinfo := os.read_file('/proc/cpuinfo') or { '' }
 	mut cores := 0
@@ -169,25 +169,60 @@ fn sysinfo_lines() []string {
 	return lines
 }
 
-// stat_val formats a stat number; compact mode abbreviates
-// large values with decimals so nothing collapses to a bare
-// "1M" (883085000 -> 883.1M, 1221512285 -> 1.22B, 1500 -> 1.5K)
-// and the stats block fits narrow terminals next to the sidebar.
-fn stat_val(v f64, compact bool) string {
-	if !compact {
-		return '${v:.0f}'
+// group_int renders an integer with thousand separators.
+fn group_int(n i64, sep string) string {
+	neg := n < 0
+	a := if neg { -n } else { n }
+	digits := '${a}'
+	mut out := ''
+	for i, ch in digits.runes() {
+		if i > 0 && (digits.len - i) % 3 == 0 {
+			out += sep
+		}
+		out += ch.str()
 	}
-	a := if v < 0.0 { -v } else { v }
-	if a >= 1e9 {
-		return '${v / 1e9:.2f}B'
+	return if neg { '-${out}' } else { out }
+}
+
+fn round_i64(v f64) i64 {
+	if v >= 0 {
+		return i64(v + 0.5)
 	}
-	if a >= 1e6 {
-		return '${v / 1e6:.1f}M'
+	return -i64(-v + 0.5)
+}
+
+// fmt_full is the plain official nominal: dot thousand
+// separators, no abbreviation (1.234.567.890).
+fn fmt_full(v f64) string {
+	return group_int(round_i64(v), '.')
+}
+
+// fmt_idr is the official rupiah format: 'Rp ' prefix with dot
+// thousand separators (Rp 873.250.000).
+fn fmt_idr(v f64) string {
+	return 'Rp ${group_int(round_i64(v), '.')}'
+}
+
+// fmt_usd is the official US dollar format: $ prefix, comma
+// thousand separators, two cent decimals ($67,000.50).
+fn fmt_usd(v f64) string {
+	neg := v < 0
+	a := if neg { -v } else { v }
+	cents := round_i64(a * 100.0)
+	dollars := cents / 100
+	rem := cents % 100
+	rem_s := if rem < 10 { '0${rem}' } else { '${rem}' }
+	sign := if neg { '-' } else { '' }
+	return '${sign}$${group_int(dollars, ',')}.${rem_s}'
+}
+
+// cur_fmt formats a price in the symbol's quote currency: IDR
+// gets rupiah format, everything else (USD/USDT) dollar format.
+fn cur_fmt(quote string, v f64) string {
+	if quote == 'IDR' {
+		return fmt_idr(v)
 	}
-	if a >= 1e4 {
-		return '${v / 1e3:.1f}K'
-	}
-	return '${v:.0f}'
+	return fmt_usd(v)
 }
 
 // tnode is a text node with an explicit foreground (theme.fg), so
@@ -339,7 +374,7 @@ fn cache_info_text(st &TuiState) string {
 	if src.len == 0 {
 		src = 'cache'
 	}
-	return '${st.sym.native} · sumber ${src} · umur ${cache_age_str(st.sym.native)} · ${st.candles.len} candles'
+	return '${st.sym.native} · sumber ${src} · umur ${cache_age_str(st.sym.native)} · ${fmt_full(f64(st.candles.len))} candles'
 }
 
 // export_candles writes the current candles to the working
@@ -497,7 +532,6 @@ fn build_tree(st &TuiState) vtui.Node {
 	// accent color (poor contrast) and waste vertical space.
 	bar_h := 1
 	bar_pad := 0
-	compact_stats := st.term_w < 100
 	bg_root := st.bg_root
 	bg_side := st.bg_side
 	mut brand := vtui.text_node('◆ VOCaS')
@@ -540,7 +574,7 @@ fn build_tree(st &TuiState) vtui.Node {
 	if st.candles.len == 0 {
 		stats << tnode('Loading ${st.sym.native}…', st.theme.fg)
 	} else {
-		mut price_parts := [spb(stat_val(last.close, compact_stats), st.theme.fg)]
+		mut price_parts := [spb(cur_fmt(st.sym.quote, last.close), st.theme.fg)]
 		if st.candles.len > 1 {
 			prev := st.candles[st.candles.len - 2].close
 			if prev > 0 {
@@ -555,11 +589,11 @@ fn build_tree(st &TuiState) vtui.Node {
 		if src.len == 0 {
 			src = 'cache'
 		}
-		if st.term_w < 72 {
+		if st.term_w < 100 {
 			stats << tnode('${src} · umur ${cache_age_str(st.sym.native)}', st.theme.dim_fg)
-			stats << tnode('${st.candles.len} candles · ${st.candles[0].date}..${last.date}', st.theme.dim_fg)
+			stats << tnode('${fmt_full(f64(st.candles.len))} candles · ${st.candles[0].date}..${last.date}', st.theme.dim_fg)
 		} else {
-			stats << tnode('${src} · umur ${cache_age_str(st.sym.native)} · ${st.candles.len} candles · ${st.candles[0].date}..${last.date}', st.theme.dim_fg)
+			stats << tnode('${src} · umur ${cache_age_str(st.sym.native)} · ${fmt_full(f64(st.candles.len))} candles · ${st.candles[0].date}..${last.date}', st.theme.dim_fg)
 		}
 		stats << tnode(repeat_str('·', rule_w), st.theme.dim_fg)
 		// On narrow terminals the SMA line wraps after the second
@@ -569,7 +603,7 @@ fn build_tree(st &TuiState) vtui.Node {
 		mut sma_spans := [spb('SMA ', st.theme.accent)]
 		for i, p in st.prof.sma_periods {
 			if i > 0 {
-				if st.term_w < 72 && i == 2 {
+				if st.term_w < 72 || (st.term_w < 100 && i == 2) {
 					sma_lines << span_node(sma_spans)
 					sma_spans = [sp('    ', st.theme.fg)]
 				} else {
@@ -579,7 +613,7 @@ fn build_tree(st &TuiState) vtui.Node {
 			if v := sma_last(closes, p) {
 				arrow := if last.close >= v { '↑' } else { '↓' }
 				acol := if last.close >= v { st.up_color } else { st.down_color }
-				sma_spans << sp('${p} ${stat_val(v, compact_stats)} ', st.theme.fg)
+				sma_spans << sp('${p} ${cur_fmt(st.sym.quote, v)} ', st.theme.fg)
 				sma_spans << sp(arrow, acol)
 			} else {
 				sma_spans << sp('${p} n/a', st.theme.dim_fg)
@@ -596,11 +630,22 @@ fn build_tree(st &TuiState) vtui.Node {
 		} else {
 			st.theme.dim_fg
 		}
-		stats << span_node([
-			spb('EMA ', st.theme.accent),
-			sp('${st.prof.ema_fast} ${stat_val(ema_fast, compact_stats)}${sep}${st.prof.ema_slow} ${stat_val(ema_slow, compact_stats)}  tren ', st.theme.fg),
-			sp(trend, trend_col),
-		])
+		if st.term_w < 72 {
+			stats << span_node([
+				spb('EMA ', st.theme.accent),
+				sp('${st.prof.ema_fast} ${cur_fmt(st.sym.quote, ema_fast)}${sep}${st.prof.ema_slow} ${cur_fmt(st.sym.quote, ema_slow)}', st.theme.fg),
+			])
+			stats << span_node([
+				sp('    tren ', st.theme.fg),
+				sp(trend, trend_col),
+			])
+		} else {
+			stats << span_node([
+				spb('EMA ', st.theme.accent),
+				sp('${st.prof.ema_fast} ${cur_fmt(st.sym.quote, ema_fast)}${sep}${st.prof.ema_slow} ${cur_fmt(st.sym.quote, ema_slow)}  tren ', st.theme.fg),
+				sp(trend, trend_col),
+			])
+		}
 		if kind.len > 0 {
 			when := if ago == 0 { 'candle terakhir' } else { '${ago} candle lalu' }
 			side_word := if side == 'above' { 'atas' } else { 'bawah' }
@@ -609,16 +654,31 @@ fn build_tree(st &TuiState) vtui.Node {
 		} else {
 			stats << tnode('Cross — (tidak ada cross fresh)', st.theme.dim_fg)
 		}
-		stats << span_node([
-			sp('O ', st.theme.dim_fg),
-			sp('${stat_val(last.open, compact_stats)}  ', st.theme.fg),
-			sp('H ', st.theme.dim_fg),
-			sp('${stat_val(last.high, compact_stats)}  ', st.theme.fg),
-			sp('L ', st.theme.dim_fg),
-			sp('${stat_val(last.low, compact_stats)}  ', st.theme.fg),
-			sp('Vol ', st.theme.dim_fg),
-			sp('${stat_val(last.volume, compact_stats)}', st.theme.fg),
-		])
+		if st.term_w < 72 {
+			stats << span_node([
+				sp('O ', st.theme.dim_fg),
+				sp('${cur_fmt(st.sym.quote, last.open)}  ', st.theme.fg),
+				sp('H ', st.theme.dim_fg),
+				sp('${cur_fmt(st.sym.quote, last.high)}', st.theme.fg),
+			])
+			stats << span_node([
+				sp('L ', st.theme.dim_fg),
+				sp('${cur_fmt(st.sym.quote, last.low)}  ', st.theme.fg),
+				sp('Vol ', st.theme.dim_fg),
+				sp('${fmt_full(last.volume)}', st.theme.fg),
+			])
+		} else {
+			stats << span_node([
+				sp('O ', st.theme.dim_fg),
+				sp('${cur_fmt(st.sym.quote, last.open)}  ', st.theme.fg),
+				sp('H ', st.theme.dim_fg),
+				sp('${cur_fmt(st.sym.quote, last.high)}  ', st.theme.fg),
+				sp('L ', st.theme.dim_fg),
+				sp('${cur_fmt(st.sym.quote, last.low)}  ', st.theme.fg),
+				sp('Vol ', st.theme.dim_fg),
+				sp('${fmt_full(last.volume)}', st.theme.fg),
+			])
+		}
 		stats << tnode(repeat_str('·', rule_w), st.theme.dim_fg)
 		mut sr_head := 'S&R mingguan · ${st.prof.sr_weeks} minggu · tol ${st.prof.sr_tol_pct:.1f}%'
 		if st.prof.sr_cluster_pct > 0 {
@@ -1059,7 +1119,6 @@ fn refresh_stats(mut st TuiState) {
 		return
 	}
 	last_close := st.candles[st.candles.len - 1].close
-	compact := st.term_w < 100
 	resists, supports, _, sr_ok := sr_block(st.candles, st.prof)
 	if sr_ok {
 		// Price ladder: all levels sorted by price descending
@@ -1099,11 +1158,11 @@ fn refresh_stats(mut st TuiState) {
 		for oi in order {
 			if !price_inserted && last_close > 0 && lv_price[oi] <= last_close {
 				st.sr_price_idx = st.sr_lines.len
-				st.sr_lines << '▸ harga ${stat_val(last_close, compact)}'
+				st.sr_lines << '▸ harga ${cur_fmt(st.sym.quote, last_close)}'
 				st.sr_dists << 0.0
 				price_inserted = true
 			}
-			mut line := '${lv_label[oi]} ${stat_val(lv_price[oi], compact)}'
+			mut line := '${lv_label[oi]} ${cur_fmt(st.sym.quote, lv_price[oi])}'
 			if last_close > 0 {
 				line += ' (${signed1(lv_dist[oi])}%)'
 			}
@@ -1113,7 +1172,7 @@ fn refresh_stats(mut st TuiState) {
 		}
 		if !price_inserted && last_close > 0 {
 			st.sr_price_idx = st.sr_lines.len
-			st.sr_lines << '▸ harga ${stat_val(last_close, compact)}'
+			st.sr_lines << '▸ harga ${cur_fmt(st.sym.quote, last_close)}'
 			st.sr_dists << 0.0
 		}
 	}
