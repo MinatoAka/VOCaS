@@ -17,8 +17,48 @@ mut:
 	palette vtui.CommandPaletteState
 	toast   vtui.ToastState
 	theme   vtui.Theme
-	light   bool
+	// theme_name is the registry name (oracle themes); bg/side/up/
+	// down/warn mirror the active BuiltTheme for layout painting.
+	theme_name string = 'dark'
+	bg_root    tui.Color = tui.Color{ r: 31, g: 35, b: 53 }
+	bg_side    tui.Color = tui.Color{ r: 36, g: 40, b: 59 }
+	up_color   tui.Color = tui.Color{ r: 158, g: 206, b: 106 }
+	down_color tui.Color = tui.Color{ r: 247, g: 118, b: 142 }
+	warn_color tui.Color = tui.Color{ r: 224, g: 175, b: 104 }
 	task    ?&vtui.Task[[]Candle]
+	// task_native is the symbol the pending task fetches for, so a
+	// late result is never applied to a different current symbol.
+	task_native string
+	// mem is the in-session candle cache keyed by native symbol:
+	// switching back to a loaded symbol is instant, no refetch
+	// (oracle tabs keep their loaded report the same way).
+	mem map[string][]Candle
+	// symbols_by_market holds each profile's open-tab symbol list
+	// (session entries, seeded from config on first visit);
+	// last_native remembers the active tab per market.
+	symbols_by_market map[string][]string
+	last_native       map[string]string
+	// chart_days is the global chart window (oracle chartDays),
+	// independent of the fetched history length.
+	chart_days  int
+	sidebar_on  bool = true
+	leader      bool
+	// palette_mode selects the command set: main/symbol/theme/days.
+	palette_mode string = 'main'
+	theme_before string
+	help_open    bool
+	help_scroll  int
+	// main_scroll offsets the report-lines viewport in the main
+	// pane (j/k scroll, oracle report pane behavior).
+	main_scroll int
+	cfg_path     string
+	// log keeps the last 6 action lines (oracle sidebar LOG block).
+	log []string
+	// source labels where current candles came from
+	// (Indodax/Yahoo/cache disk/cache sesi) for sidebar CACHE.
+	source      string
+	steady_name string
+	steady_win  f64
 	last_ms i64
 	days    int
 	cfg     UserConfig
@@ -113,6 +153,153 @@ fn tnode(s string, fg tui.Color) vtui.Node {
 	return n
 }
 
+// apply_theme_name resolves a registry theme onto the state.
+// Unknown names fall back to 'dark' (oracle NewTheme behavior).
+fn apply_theme_name(mut st TuiState, name string) string {
+	b := build_theme(name)
+	st.theme_name = b.name
+	st.theme = b.theme
+	st.bg_root = b.bg
+	st.bg_side = b.side
+	st.up_color = b.up
+	st.down_color = b.down
+	st.warn_color = b.warn
+	st.cfg.theme = b.name
+	return b.label
+}
+
+fn add_log(mut st TuiState, s string) {
+	st.log << s
+	for st.log.len > 6 {
+		st.log.delete(0)
+	}
+}
+
+fn next_profile_market(m string) string {
+	return match m {
+		'crypto' { 'idx' }
+		'idx' { 'us' }
+		else { 'crypto' }
+	}
+}
+
+fn profile_label_of(m string) string {
+	return match m {
+		'idx' { 'IDX' }
+		'us' { 'US' }
+		else { 'Crypto' }
+	}
+}
+
+fn spark_str(values []f64, width int) string {
+	if width < 4 || values.len < 2 {
+		return ''
+	}
+	levels := '▁▂▃▄▅▆▇█'.runes()
+	mut lo := values[0]
+	mut hi := values[0]
+	for v in values {
+		if v < lo {
+			lo = v
+		}
+		if v > hi {
+			hi = v
+		}
+	}
+	mut span := hi - lo
+	if span <= 0 {
+		span = 1.0
+	}
+	mut out := ''
+	for i in 0 .. width {
+		idx := i * values.len / width
+		mut lvl := int((values[idx] - lo) / span * f64(levels.len - 1))
+		if lvl < 0 {
+			lvl = 0
+		}
+		if lvl >= levels.len {
+			lvl = levels.len - 1
+		}
+		out += levels[lvl].str()
+	}
+	return out
+}
+
+fn cache_is_stale(st &TuiState) bool {
+	return cache_age_secs(st.sym.native) > i64(st.prof.cache_ttl_min) * 60
+}
+
+// cache_info_text mirrors the oracle cacheInfo() flash text.
+fn cache_info_text(st &TuiState) string {
+	if st.task_native == st.sym.native && st.task != none {
+		return 'sedang memuat ${st.sym.native}'
+	}
+	if st.candles.len == 0 {
+		return 'belum ada data: ${st.sym.native}'
+	}
+	mut src := st.source
+	if src.len == 0 {
+		src = 'cache'
+	}
+	return '${st.sym.native} · sumber ${src} · umur ${cache_age_str(st.sym.native)} · ${st.candles.len} candles'
+}
+
+// export_candles writes the current candles to the working
+// directory (oracle exports the full report; VOCaS has no Report
+// struct, so it exports the candle series).
+fn export_candles(mut st TuiState, csv bool) {
+	if st.candles.len == 0 {
+		st.toast.show('belum ada data untuk diekspor')
+		return
+	}
+	code := st.sym.code.to_lower()
+	if csv {
+		name := 'vocas_${code}.csv'
+		mut sb := ['date,open,high,low,close,volume']
+		for c in st.candles {
+			sb << '${c.date},${c.open:.2f},${c.high:.2f},${c.low:.2f},${c.close:.2f},${c.volume:.2f}'
+		}
+		os.write_file(name, sb.join('\n') + '\n') or {
+			st.toast.show('gagal ekspor CSV')
+			return
+		}
+		add_log(mut st, 'ekspor ${name}')
+		st.toast.show('CSV ditulis: ${name}')
+		return
+	}
+	name := 'vocas_${code}.json'
+	mut body := '[\n'
+	for i, c in st.candles {
+		body += '{"date":"${c.date}","open":${c.open:.2f},"high":${c.high:.2f},"low":${c.low:.2f},"close":${c.close:.2f},"volume":${c.volume:.2f}}'
+		if i < st.candles.len - 1 {
+			body += ','
+		}
+		body += '\n'
+	}
+	body += ']\n'
+	os.write_file(name, body) or {
+		st.toast.show('gagal ekspor JSON')
+		return
+	}
+	add_log(mut st, 'ekspor ${name}')
+	st.toast.show('JSON ditulis: ${name}')
+}
+
+// set_chart_days applies the oracle chart-days rule (10..365):
+// only the chart window changes, candles stay loaded.
+fn set_chart_days(mut st TuiState, n int) {
+	if n < 10 || n > 365 {
+		st.toast.show('chart days harus 10..365')
+		return
+	}
+	st.chart_days = n
+	if st.cfg_path.len > 0 {
+		set_chart_days_cfg(st.cfg_path, profile_config_name(st.sym.market), n)
+	}
+	add_log(mut st, 'chart days: ${n}')
+	st.toast.show('chart ${n} candle')
+}
+
 // tabs_line_node renders the market tabs as one styled text row
 // (selected tab filled with the accent), instead of the boxed
 // three-row tabs widget.
@@ -146,13 +333,23 @@ fn tabs_line_node(st &TuiState) vtui.Node {
 
 fn build_tree(st &TuiState) vtui.Node {
 	closes := st.candles.map(it.close)
-	window := last_n(closes, st.prof.chart_days)
+	window := last_n(closes, st.chart_days)
 	last := if st.candles.len > 0 {
 		st.candles[st.candles.len - 1]
 	} else {
 		Candle{ date: '-', close: 0.0 }
 	}
-	mut title := vtui.text_node('VOCaS — ${st.sym.display()}')
+	title_text := if st.sym.market == 'crypto' {
+		'VOCaS — ${st.sym.display()}'
+	} else {
+		cname := suggestion_name(st.sym.market, st.sym.native)
+		if cname.len > 0 {
+			'VOCaS — ${cname} (${st.sym.display()})'
+		} else {
+			'VOCaS — ${st.sym.display()}'
+		}
+	}
+	mut title := vtui.text_node(title_text)
 	title.fg = st.theme.accent_fg
 	title.bold = true
 	source_id := if st.sym.market == 'crypto' { 'Indodax' } else { 'Yahoo' }
@@ -162,8 +359,8 @@ fn build_tree(st &TuiState) vtui.Node {
 	bar_h := if compact_bars { 1 } else { 3 }
 	bar_pad := if compact_bars { 0 } else { 1 }
 	compact_stats := st.term_w < 100
-	bg_root := if st.light { st.theme.bg } else { tui.Color{ r: 24, g: 24, b: 30 } }
-	bg_side := if st.light { tui.Color{ r: 232, g: 235, b: 240 } } else { tui.Color{ r: 40, g: 44, b: 52 } }
+	bg_root := st.bg_root
+	bg_side := st.bg_side
 	mut subtitle := vtui.text_node(' ${source_id} · profile ${st.prof.name}')
 	subtitle.fg = st.theme.accent_fg
 	header := vtui.box(vtui.Layout{
@@ -204,9 +401,28 @@ fn build_tree(st &TuiState) vtui.Node {
 	}, st.theme.fg)
 	stats << tnode('EMA${st.prof.ema_fast}: ${stat_val(ema_fast, compact_stats)}  EMA${st.prof.ema_slow}: ${stat_val(ema_slow, compact_stats)}  ${trend}', st.theme.fg)
 	stats << tnode(cross_text, st.theme.fg)
+	if st.candles.len > 0 {
+		stats << tnode('O ${stat_val(last.open, compact_stats)}  H ${stat_val(last.high, compact_stats)}  L ${stat_val(last.low, compact_stats)}  Vol ${stat_val(last.volume, compact_stats)}', st.theme.fg)
+		stats << tnode('${st.candles.len} candles · ${st.candles[0].date}..${last.date}', st.theme.fg)
+	}
+	if st.sr_lines.len > 0 {
+		stats << tnode('S&R', st.theme.dim_fg)
+		for line in st.sr_lines {
+			stats << tnode(line, st.theme.fg)
+		}
+	}
+	if st.season_lines.len > 0 {
+		stats << tnode('SEASON', st.theme.dim_fg)
+		for line in st.season_lines {
+			stats << tnode(line, st.theme.fg)
+		}
+	}
+	if st.steady_win > 0 && st.steady_name.len > 0 {
+		stats << tnode('steady ${st.steady_name} win ${st.steady_win:.0f}%', st.theme.fg)
+	}
 	cw, chh, show_side := chart_dims(st.term_w, st.term_h)
-	ema_fast_s := last_n(ema_series(closes, st.prof.ema_fast), st.prof.chart_days)
-	ema_slow_s := last_n(ema_series(closes, st.prof.ema_slow), st.prof.chart_days)
+	ema_fast_s := last_n(ema_series(closes, st.prof.ema_fast), st.chart_days)
+	ema_slow_s := last_n(ema_series(closes, st.prof.ema_slow), st.chart_days)
 	series := [
 		vtui.ChartSeries{
 			label:  'close'
@@ -227,6 +443,27 @@ fn build_tree(st &TuiState) vtui.Node {
 	tabs_node := tabs_line_node(st)
 	chart_node := vtui.chart_multi_node_t(series, cw, chh, st.theme)
 	spark_node := vtui.sparkline_node_t(window, cw, st.theme)
+	// Report-lines viewport: everything below the chart scrolls
+	// (j/k), the chart itself stays fixed (oracle report pane).
+	viewport := main_viewport_rows(st)
+	mut max_scroll := 0
+	if stats.len > viewport {
+		max_scroll = stats.len - viewport
+	}
+	mut scroll := st.main_scroll
+	if scroll > max_scroll {
+		scroll = max_scroll
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	mut visible_stats := []vtui.Node{}
+	for i in scroll .. stats.len {
+		if visible_stats.len >= viewport {
+			break
+		}
+		visible_stats << stats[i]
+	}
 	main_col := vtui.container_node(vtui.Layout{
 		direction: .column
 		grow:      1
@@ -237,93 +474,147 @@ fn build_tree(st &TuiState) vtui.Node {
 		tabs_node,
 		chart_node,
 		spark_node,
-		vtui.container_node(vtui.Layout{ direction: .column }, stats),
+		vtui.container_node(vtui.Layout{ direction: .column }, visible_stats),
 	])
 
-	mut side_rows := []vtui.Node{}
-	mut sym_title := vtui.text_node('SYMBOLS')
-	sym_title.fg = st.theme.dim_fg
-	side_rows << sym_title
+	// Sidebar sections (oracle sidebarContent order, slim):
+	// open tabs with sparklines, cache status, action log,
+	// sysinfo. Report features (S&R, seasonality, steady) live in
+	// the main pane, not stacked here. Budget trimming drops
+	// lines lowest-priority first (LOG > CACHE > SYSINFO; tabs
+	// never drop) so the footer stays on screen when short.
+	side_w := if st.term_w < 72 { 20 } else { 26 }
+	inner_w := side_w - 2
+	mut sec_headers := []string{}
+	mut sec_rows := [][]vtui.Node{}
+	mut sec_drop := []int{}
+	// TAB section (never dropped).
+	mut sym_rows := []vtui.Node{}
 	for entry in st.symbols {
 		s2 := parse_symbol_for(st.sym.market, entry) or { Symbol{} }
 		label := if s2.native.len > 0 { s2.display() } else { entry }
-		mut row := vtui.text_node('  ${label}')
-		if s2.native.len > 0 && s2.native == st.sym.native {
-			row.text = '▸ ${label}'
-			row.fg = st.theme.accent
-			row.bold = true
-		} else {
-			row.fg = st.theme.dim_fg
+		active := s2.native.len > 0 && s2.native == st.sym.native
+		mark := if active { '▸ ' } else { '  ' }
+		plain := '${mark}${label}'
+		mut fg := st.theme.dim_fg
+		if active {
+			fg = st.theme.accent
 		}
-		side_rows << row
+		mut row := vtui.text_node(plain)
+		row.fg = fg
+		row.bold = active
+		if s2.native in st.mem {
+			vals := last_n(st.mem[s2.native].map(it.close), st.chart_days)
+			spark_w := inner_w - plain.len - 1
+			spark := spark_str(vals, spark_w)
+			if spark.len > 0 {
+				scol := if vals[vals.len - 1] >= vals[0] { st.up_color } else { st.down_color }
+				row.text = '${plain} ${spark}'
+				row.spans = [
+					vtui.Span{ text: plain, fg: fg, has_fg: true, bold: active },
+					vtui.Span{ text: ' ' },
+					vtui.Span{ text: spark, fg: scol, has_fg: true },
+				]
+			}
+		}
+		sym_rows << row
 	}
-	mut prof_title := vtui.text_node('PROFILE ${st.prof.name}')
-	prof_title.fg = st.theme.dim_fg
-	side_rows << prof_title
-	side_rows << tnode('SMA ${st.prof.sma_periods}', st.theme.fg)
-	side_rows << tnode('EMA ${st.prof.ema_fast}/${st.prof.ema_slow}', st.theme.fg)
-	// Sidebar row budget: terminal rows minus bars and the two
-	// paddings (body + sidebar). Trim SYSINFO then SEASON lines
-	// from the bottom so the footer stays on screen when short.
+	sec_headers << 'TAB · ${st.sym.market.to_upper()}'
+	sec_rows << sym_rows
+	sec_drop << -1
+	// CACHE section.
+	mut cache_rows := []vtui.Node{}
+	if st.task_native == st.sym.native && st.task != none {
+		cache_rows << tnode('status memuat…', st.theme.fg)
+	} else if st.candles.len == 0 {
+		cache_rows << tnode('status —', st.theme.fg)
+	} else {
+		mut src := st.source
+		if src.len == 0 {
+			src = 'cache'
+		}
+		cache_rows << tnode('sumber ${src}', st.theme.fg)
+		cache_rows << tnode('umur ${cache_age_str(st.sym.native)}', st.theme.fg)
+		adj := if st.sym.market == 'crypto' { 'no' } else { 'yes' }
+		cache_rows << tnode('adjusted ${adj}', st.theme.fg)
+		if cache_is_stale(st) {
+			cache_rows << tnode('status stale ⚠', st.warn_color)
+		}
+	}
+	sec_headers << 'CACHE'
+	sec_rows << cache_rows
+	sec_drop << 1
+	// LOG section.
+	if st.log.len > 0 {
+		mut rows := []vtui.Node{}
+		for line in st.log {
+			rows << tnode('· ${line}', st.theme.fg)
+		}
+		sec_headers << 'LOG'
+		sec_rows << rows
+		sec_drop << 6
+	}
+	// SYSINFO section (pinned last, dropped only as last resort).
+	mut sys_rows := []vtui.Node{}
+	for line in sysinfo_lines() {
+		sys_rows << tnode(line, st.theme.fg)
+	}
+	sys_rows << tnode('v0.1.0', st.theme.dim_fg)
+	sys_rows << tnode('AKa Project™', st.theme.dim_fg)
+	sec_headers << 'SYSINFO'
+	sec_rows << sys_rows
+	sec_drop << 0
+	// Budget trim: terminal rows minus bars and paddings.
 	avail := st.term_h - bar_h * 2 - 4
-	mut season := st.season_lines.clone()
-	mut sys_lines := sysinfo_lines()
-	mut total := (1 + st.symbols.len) + 3
-	if st.sr_lines.len > 0 {
-		total += 1 + st.sr_lines.len
+	mut total := 0
+	for i in 0 .. sec_rows.len {
+		total += 1 + sec_rows[i].len
 	}
-	if season.len > 0 {
-		total += 1 + season.len
-	}
-	total += 1 + sys_lines.len
-	for total > avail && sys_lines.len > 0 {
-		sys_lines.delete(sys_lines.len - 1)
+	for total > avail {
+		mut best := -1
+		mut best_drop := -2
+		for i in 0 .. sec_rows.len {
+			if sec_rows[i].len > 0 && sec_drop[i] > best_drop {
+				best = i
+				best_drop = sec_drop[i]
+			}
+		}
+		if best < 0 || best_drop < 0 {
+			break
+		}
+		mut tmp := sec_rows[best]
+		tmp.delete(tmp.len - 1)
+		sec_rows[best] = tmp
 		total--
-	}
-	if sys_lines.len == 0 {
-		total--
-	}
-	for total > avail && season.len > 0 {
-		season.delete(season.len - 1)
-		total--
-		if season.len == 0 {
+		if tmp.len == 0 {
 			total--
+			sec_headers[best] = ''
 		}
 	}
-	if st.sr_lines.len > 0 {
-		mut sr_title := vtui.text_node('S&R')
-		sr_title.fg = st.theme.dim_fg
-		side_rows << sr_title
-		for line in st.sr_lines {
-			side_rows << tnode(line, st.theme.fg)
+	mut side_rows := []vtui.Node{}
+	for i in 0 .. sec_rows.len {
+		if sec_rows[i].len == 0 {
+			continue
 		}
-	}
-	if season.len > 0 {
-		mut season_title := vtui.text_node('SEASON top3')
-		season_title.fg = st.theme.dim_fg
-		side_rows << season_title
-		for line in season {
-			side_rows << tnode(line, st.theme.fg)
+		if sec_headers[i].len > 0 {
+			mut h := vtui.text_node(sec_headers[i])
+			h.fg = st.theme.dim_fg
+			side_rows << h
 		}
-	}
-	if sys_lines.len > 0 {
-		mut sys_title := vtui.text_node('SYSINFO')
-		sys_title.fg = st.theme.dim_fg
-		side_rows << sys_title
-		for line in sys_lines {
-			side_rows << tnode(line, st.theme.fg)
+		for r in sec_rows[i] {
+			side_rows << r
 		}
 	}
 	sidebar := vtui.box(vtui.Layout{
 		direction: .column
-		width:     if st.term_w < 72 { 20 } else { 26 }
+		width:     side_w
 		padding:   1
 		gap:       0
 		align:     .stretch
 	}, bg_side, side_rows)
 
 	mut body_children := [main_col]
-	if show_side {
+	if show_side && st.sidebar_on {
 		body_children << sidebar
 	}
 	body := vtui.container_node(vtui.Layout{
@@ -340,9 +631,9 @@ fn build_tree(st &TuiState) vtui.Node {
 		align:     .center
 	}, st.theme.accent, [
 		vtui.help_node_t(if st.term_w < 72 {
-			['Ctrl+P palette', '1/2/3 profile', 'N/B symbol', 'Q quit']
+			['Ctrl+P', '? help', 'Tab tab', 's sidebar', 'Q quit']
 		} else {
-			['Ctrl+P palette', '1/2/3 profile', 'N/B symbol', 'Tab focus', 'Q quit']
+			['Ctrl+P palette', '? help', 'Tab tab', 's sidebar', 'Q quit']
 		}, st.theme),
 	])
 
@@ -370,10 +661,14 @@ fn build_tree(st &TuiState) vtui.Node {
 	toast.layout.offset_x = if st.term_w >= 80 { 30 } else { 6 }
 	toast.layout.offset_y = if st.term_h <= 28 { 1 } else { 2 }
 
+	mut root_children := [header, body, footer, palette, toast]
+	if st.help_open {
+		root_children << help_overlay_node(st)
+	}
 	return vtui.box(vtui.Layout{
 		direction: .column
 		align:     .stretch
-	}, bg_root, [header, body, footer, palette, toast])
+	}, bg_root, root_children)
 }
 
 // vtui-free alias kept local so build_tree reads naturally.
@@ -381,23 +676,39 @@ fn vtui_ema_last_two(closes []f64, period int) (f64, f64) {
 	return ema_last_two(closes, period)
 }
 
-// start_refresh spawns the background candle fetch (cache-first
-// inside fetch_candles); the result lands via tui_tick polling.
-fn start_refresh(mut st TuiState, announce bool) {
+// start_refresh loads candles for the current symbol. With
+// force=false a fresh disk-cache hit applies synchronously (no
+// blank loading state, no network); otherwise a background task
+// fetches (cache-first unless forced) and lands via tui_tick.
+fn start_refresh(mut st TuiState, force bool) {
 	native := st.sym.native
+	if !force {
+		path := cache_file_path(native)
+		if cached := load_cache_fresh(path, st.prof.cache_ttl_min) {
+			if cached.len >= 30 {
+				st.candles = cached
+				st.mem[native] = cached
+				st.source = 'cache disk'
+				st.task = none
+				st.task_native = native
+				refresh_stats(mut st)
+				st.toast.show('Cache: ${native} (${cached.len} candles)')
+				return
+			}
+		}
+	}
 	market := st.sym.market
 	days := st.days
 	prof := st.prof
-	st.task = vtui.spawn_task(fn [native, market, days, prof] () []Candle {
+	st.task_native = native
+	st.task = vtui.spawn_task(fn [native, market, days, prof, force] () []Candle {
 		sym2 := Symbol{
 			market: market
 			native: native
 		}
-		return fetch_candles(sym2, days, prof) or { return []Candle{} }
+		return fetch_candles_mode(sym2, days, prof, !force) or { return []Candle{} }
 	})
-	if announce {
-		st.toast.show('Refreshing ${native}...')
-	}
+	st.toast.show('Refreshing ${native}...')
 }
 
 fn market_index(m string) int {
@@ -431,39 +742,82 @@ fn find_symbol_index(symbols []string, market string, native string) int {
 fn refresh_stats(mut st TuiState) {
 	st.sr_lines = []
 	st.season_lines = []
+	st.steady_name = ''
+	st.steady_win = 0.0
 	if st.candles.len == 0 {
 		return
 	}
+	last_close := st.candles[st.candles.len - 1].close
+	compact := st.term_w < 100
 	resists, supports, _, sr_ok := sr_block(st.candles, st.prof)
 	if sr_ok {
 		for i, r in resists {
-			st.sr_lines << 'R${i + 1} ${r.price:.0f} ${r.count}x'
+			mut line := 'R${i + 1} ${stat_val(r.price, compact)}'
+			if last_close > 0 {
+				line += ' (${signed1((r.price - last_close) / last_close * 100)}%)'
+			}
+			line += ' ${r.count}x'
+			st.sr_lines << line
 		}
 		for i, s in supports {
-			st.sr_lines << 'S${i + 1} ${s.price:.0f} ${s.count}x'
+			mut line := 'S${i + 1} ${stat_val(s.price, compact)}'
+			if last_close > 0 {
+				line += ' (${signed1((s.price - last_close) / last_close * 100)}%)'
+			}
+			line += ' ${s.count}x'
+			st.sr_lines << line
 		}
 	}
 	rows, _, season_ok := seasonality(st.candles, st.prof.season_years)
 	if season_ok {
+		// Steady month = highest win rate (oracle Insight).
+		mut best_win := -1.0
+		for r in rows {
+			if r.win_pct > best_win {
+				best_win = r.win_pct
+				st.steady_name = r.name
+				st.steady_win = r.win_pct
+			}
+		}
 		mut lim := rows.len
 		if lim > 3 {
 			lim = 3
 		}
 		for ri in 0 .. lim {
 			r := rows[ri]
-			st.season_lines << '${r.name} ${signed1(r.mean_pct)}%'
+			st.season_lines << '${r.name} ${signed1(r.mean_pct)}% win ${r.win_pct:.0f}%'
 		}
 	}
 }
 
 fn load_symbol(mut st TuiState, sym2 Symbol, prof2 Profile) {
+	old_market := st.sym.market
 	st.sym = sym2
 	st.prof = prof2
-	st.symbols = prof2.symbols
+	// Each market keeps its own open-tab list for the session
+	// (oracle profileSymbols); seeded from config on first visit.
+	if old_market != sym2.market {
+		if sym2.market !in st.symbols_by_market {
+			st.symbols_by_market[sym2.market] = prof2.symbols.clone()
+		}
+		st.symbols = st.symbols_by_market[sym2.market]
+	}
+	if sym2.native in st.mem {
+		cached := st.mem[sym2.native]
+		if cached.len > 0 {
+			st.candles = cached
+			st.source = 'cache sesi'
+			refresh_stats(mut st)
+			st.toast.show('Cache: ${sym2.native} (${cached.len} candles)')
+			return
+		}
+	}
 	st.candles = []
 	st.sr_lines = []
 	st.season_lines = []
-	start_refresh(mut st, true)
+	st.steady_name = ''
+	st.steady_win = 0.0
+	start_refresh(mut st, false)
 }
 
 fn cycle_symbol(mut st TuiState, dir int) {
@@ -487,91 +841,302 @@ fn cycle_symbol(mut st TuiState, dir int) {
 
 fn switch_market(mut st TuiState) {
 	m := market_at(st.tabs.selected)
-	prof2 := profile_from_config(st.cfg, m)
-	if prof2.symbols.len == 0 {
-		return
+	if m != st.sym.market {
+		switch_to_market(mut st, m)
 	}
-	sym2 := parse_symbol_for(m, prof2.symbols[0]) or { return }
-	load_symbol(mut st, sym2, prof2)
 }
 
-// switch_to_market moves to another profile market (crypto/idx/us),
-// syncs the tabs selection, and loads its first configured symbol.
+// switch_to_market moves to another profile (oracle
+// switchProfile): remembers the active tab of the old profile and
+// returns to the remembered tab of the new one (already-loaded
+// tabs show instantly from the session cache).
 fn switch_to_market(mut st TuiState, m string) {
 	st.tabs.set_selected(market_index(m))
 	if st.sym.market == m {
+		st.toast.show('profil ${profile_label_of(m)} sudah aktif')
 		return
 	}
+	st.last_native[st.sym.market] = st.sym.native
 	prof2 := profile_from_config(st.cfg, m)
-	if prof2.symbols.len == 0 {
+	if m !in st.symbols_by_market {
+		st.symbols_by_market[m] = prof2.symbols.clone()
+	}
+	st.symbols = st.symbols_by_market[m]
+	if st.symbols.len == 0 {
 		return
 	}
-	sym2 := parse_symbol_for(m, prof2.symbols[0]) or { return }
+	mut entry := st.symbols[0]
+	if want := st.last_native[m] {
+		for e in st.symbols {
+			s2 := parse_symbol_for(m, e) or { continue }
+			if s2.native == want {
+				entry = e
+				break
+			}
+		}
+	}
+	sym2 := parse_symbol_for(m, entry) or { return }
 	load_symbol(mut st, sym2, prof2)
+	add_log(mut st, 'profil ${profile_label_of(m)}')
+	jalur := if m == 'idx' { 'Yahoo IDX' } else if m == 'us' { 'Yahoo universal' } else { 'Indodax' }
+	st.toast.show('profil ${profile_label_of(m)} · jalur ${jalur}')
 }
 
-// palette_commands builds the live command list: profile switches
-// and one jump entry per symbol in the current profile.
+// palette_commands builds the command list for the active palette
+// mode. Main mirrors the oracle palette items (Indonesian labels);
+// symbol/theme/days are sub-lists opened from main commands.
 fn palette_commands(st &TuiState) []string {
-	mut cmds := ['Refresh data', 'Clear cache', 'Toggle theme', 'Profile: Crypto', 'Profile: IDX', 'Profile: US']
+	if st.palette_mode == 'symbol' {
+		return symbol_mode_commands(st)
+	}
+	if st.palette_mode == 'theme' {
+		return theme_mode_commands(st)
+	}
+	if st.palette_mode == 'days' {
+		return ['Days: 30', 'Days: 90', 'Days: 180', 'Days: 365']
+	}
+	return [
+		'Buka simbol…', 'Tutup tab', 'Tab berikutnya', 'Tab sebelumnya',
+		'Profil Crypto (Indodax)', 'Profil IDX (Yahoo)', 'Profil US/Yahoo universal',
+		'Profil berikutnya', 'Refresh laporan', 'Toggle sidebar', 'Lihat cache',
+		'Ekspor JSON', 'Ekspor CSV', 'Chart days…', 'Ganti tema',
+		'Supported (Traktir Kopi)', 'Bantuan', 'Keluar',
+	]
+}
+
+// symbol_mode_commands lists open tabs of the active profile
+// first, then the catalog (ticker · name · keywords) so typing a
+// name or alias finds the ticker (oracle showPrompt order).
+fn symbol_mode_commands(st &TuiState) []string {
+	mut cmds := []string{}
+	mut seen := map[string]bool{}
 	for entry in st.symbols {
 		s2 := parse_symbol_for(st.sym.market, entry) or { continue }
-		cmds << 'Symbol: ${s2.display()}'
+		seen[s2.native.to_upper()] = true
+		mut label := s2.display()
+		mut name := suggestion_name(st.sym.market, label)
+		if name.len == 0 {
+			name = suggestion_name(st.sym.market, s2.native)
+		}
+		if name.len > 0 && name.to_upper() != label.to_upper() {
+			label = '${label} · ${name}'
+		}
+		cmds << label
 	}
-	cmds << 'About VOCaS'
-	cmds << 'Quit'
+	for s in symbol_catalog(st.sym.market) {
+		p := parse_symbol_for(st.sym.market, s.ticker) or { continue }
+		if p.native.to_upper() in seen {
+			continue
+		}
+		seen[p.native.to_upper()] = true
+		cmds << '${s.ticker} · ${s.name} · ${s.keywords}'
+	}
+	return cmds
+}
+
+fn theme_mode_commands(st &TuiState) []string {
+	mut cmds := []string{}
+	for s in theme_specs() {
+		mut label := 'Theme: ${s.label}'
+		if s.name == st.theme_name {
+			label += ' ✓'
+		}
+		cmds << label
+	}
 	return cmds
 }
 
 fn open_palette(mut st TuiState) {
+	st.palette_mode = 'main'
 	st.palette.commands = palette_commands(&st)
 	st.palette.open()
 }
 
-fn run_palette_action(mut st TuiState, cmd string) {
-	if cmd == 'Refresh data' {
-		start_refresh(mut st, true)
-		return
-	}
-	if cmd == 'Clear cache' {
-		os.rm(cache_file_path(st.sym.native)) or {}
-		st.toast.show('Cache cleared — refreshing')
-		start_refresh(mut st, false)
-		return
-	}
-	if cmd == 'Toggle theme' {
-		st.light = !st.light
-		st.theme = if st.light { vtui.light_theme() } else { vtui.default_theme() }
-		st.toast.show('Theme: ${if st.light { 'light' } else { 'dark' }}')
-		return
-	}
-	if cmd == 'Profile: Crypto' {
-		switch_to_market(mut st, 'crypto')
-		return
-	}
-	if cmd == 'Profile: IDX' {
-		switch_to_market(mut st, 'idx')
-		return
-	}
-	if cmd == 'Profile: US' {
-		switch_to_market(mut st, 'us')
-		return
-	}
-	if cmd == 'Quit' {
-		exit(0)
-	}
-	if cmd.starts_with('Symbol: ') {
-		target := cmd['Symbol: '.len..]
-		for entry in st.symbols {
-			s2 := parse_symbol_for(st.sym.market, entry) or { continue }
-			if s2.display() == target {
-				load_symbol(mut st, s2, st.prof)
+fn open_symbol_mode(mut st TuiState) {
+	st.palette_mode = 'symbol'
+	st.palette.commands = symbol_mode_commands(&st)
+	st.palette.open()
+}
+
+fn open_days_mode(mut st TuiState) {
+	st.palette_mode = 'days'
+	st.palette.commands = palette_commands(&st)
+	st.palette.open()
+}
+
+fn open_theme_mode(mut st TuiState) {
+	st.palette_mode = 'theme'
+	st.theme_before = st.theme_name
+	st.palette.commands = theme_mode_commands(&st)
+	st.palette.open()
+	for i, c in st.palette.commands {
+		if c.starts_with('Theme: ') {
+			lbl := c['Theme: '.len..].replace(' ✓', '').trim_space()
+			if theme_name_by_label(lbl) == st.theme_name {
+				st.palette.highlight = i
 				break
 			}
 		}
+	}
+	preview_theme_from_palette(mut st)
+}
+
+// preview_theme_from_palette applies the highlighted theme live
+// (oracle theme picker preview); Enter persists, Esc restores.
+fn preview_theme_from_palette(mut st TuiState) {
+	if st.palette_mode != 'theme' {
 		return
 	}
-	st.toast.show('VOCaS — research port of NewChronos (P2 TUI)')
+	cmd := st.palette.selected() or { return }
+	if cmd.starts_with('Theme: ') {
+		lbl := cmd['Theme: '.len..].replace(' ✓', '').trim_space()
+		apply_theme_name(mut st, theme_name_by_label(lbl))
+	}
+}
+
+// open_symbol_input parses free-form input as a symbol in the
+// current market and opens its tab (oracle openSymbolBare): an
+// already-open tab is just activated, a new one is appended to
+// the profile list and persisted to config.json.
+fn open_symbol_input(mut st TuiState, raw string) {
+	sym := parse_symbol_for(st.sym.market, raw) or {
+		st.toast.show('Unknown symbol: ${raw}')
+		return
+	}
+	if sym.market != st.sym.market {
+		num := match sym.market {
+			'idx' { '2' }
+			'us' { '3' }
+			else { '1' }
+		}
+		st.toast.show('simbol ${sym.display()} bukan profil ${profile_label_of(st.sym.market)} — pindah ke profil ${profile_label_of(sym.market)} dulu (tombol ${num} / ctrl+x p)')
+		return
+	}
+	if find_symbol_index(st.symbols, st.sym.market, sym.native) >= 0 {
+		load_symbol(mut st, sym, st.prof)
+		st.toast.show('tab ${sym.display()} sudah terbuka')
+		return
+	}
+	entry := sym.display()
+	st.symbols << entry
+	st.symbols_by_market[st.sym.market] = st.symbols
+	load_symbol(mut st, sym, st.prof)
+	add_log(mut st, 'buka ${entry}')
+	if st.cfg_path.len > 0 {
+		merge_symbols_cfg(st.cfg_path, sym.market, [entry])
+	}
+}
+
+// close_tab removes the active tab (oracle closeTab): the last
+// tab of a profile cannot be closed; the tab at the same
+// position (or the new last one) becomes active.
+fn close_tab(mut st TuiState) {
+	idx := find_symbol_index(st.symbols, st.sym.market, st.sym.native)
+	if idx < 0 {
+		return
+	}
+	if st.symbols.len <= 1 {
+		st.toast.show('tab terakhir di profil ${profile_label_of(st.sym.market)} tidak bisa ditutup')
+		return
+	}
+	removed := st.symbols[idx]
+	st.symbols.delete(idx)
+	st.symbols_by_market[st.sym.market] = st.symbols
+	mut next_idx := idx
+	if next_idx >= st.symbols.len {
+		next_idx = st.symbols.len - 1
+	}
+	s2 := parse_symbol_for(st.sym.market, st.symbols[next_idx]) or { return }
+	load_symbol(mut st, s2, st.prof)
+	add_log(mut st, 'tutup ${removed}')
+	if st.cfg_path.len > 0 {
+		remove_symbol_cfg(st.cfg_path, st.sym.market, removed)
+	}
+	st.toast.show('tab ${removed} ditutup')
+}
+
+fn open_saweria(mut st TuiState) {
+	url := 'https://saweria.co/AKaAturDompet'
+	r1 := os.exec(['termux-open-url', url])
+	mut opened := r1.exit_code == 0
+	if !opened {
+		r2 := os.exec(['xdg-open', url])
+		opened = r2.exit_code == 0
+	}
+	if opened {
+		add_log(mut st, 'saweria')
+		st.toast.show('membuka Saweria di browser')
+		return
+	}
+	st.toast.show(url)
+}
+
+// run_mode_action executes a chosen palette entry in the active
+// mode, then resets to main mode — unless the action itself
+// opened a sub-mode (symbol/theme/days), which must stay active.
+fn run_mode_action(mut st TuiState, cmd string) {
+	before := st.palette_mode
+	match st.palette_mode {
+		'symbol' {
+			ticker := cmd.split(' · ')[0].trim_space()
+			open_symbol_input(mut st, ticker)
+		}
+		'theme' {
+			label := cmd['Theme: '.len..].replace(' ✓', '').trim_space()
+			name := theme_name_by_label(label)
+			apply_theme_name(mut st, name)
+			if st.cfg_path.len > 0 {
+				save_theme_cfg(st.cfg_path, name)
+			}
+			add_log(mut st, 'tema: ${label}')
+			st.toast.show('tema: ${label}')
+		}
+		'days' {
+			n := cmd['Days: '.len..].split(' ')[0].int()
+			set_chart_days(mut st, n)
+		}
+		else {
+			run_main_action(mut st, cmd)
+		}
+	}
+	if st.palette_mode == before {
+		st.palette_mode = 'main'
+	}
+}
+
+// run_main_action mirrors the oracle runCommand dispatch.
+fn run_main_action(mut st TuiState, cmd string) {
+	match cmd {
+		'Buka simbol…' { open_symbol_mode(mut st) }
+		'Tutup tab' { close_tab(mut st) }
+		'Tab berikutnya' { cycle_symbol(mut st, 1) }
+		'Tab sebelumnya' { cycle_symbol(mut st, -1) }
+		'Profil Crypto (Indodax)' { switch_to_market(mut st, 'crypto') }
+		'Profil IDX (Yahoo)' { switch_to_market(mut st, 'idx') }
+		'Profil US/Yahoo universal' { switch_to_market(mut st, 'us') }
+		'Profil berikutnya' { switch_to_market(mut st, next_profile_market(st.sym.market)) }
+		'Refresh laporan' {
+			add_log(mut st, 'refresh ${st.sym.native}')
+			start_refresh(mut st, true)
+		}
+		'Toggle sidebar' {
+			st.sidebar_on = !st.sidebar_on
+			on_off := if st.sidebar_on { 'on' } else { 'off' }
+			add_log(mut st, 'sidebar ${on_off}')
+		}
+		'Lihat cache' { st.toast.show(cache_info_text(&st)) }
+		'Ekspor JSON' { export_candles(mut st, false) }
+		'Ekspor CSV' { export_candles(mut st, true) }
+		'Chart days…' { open_days_mode(mut st) }
+		'Ganti tema' { open_theme_mode(mut st) }
+		'Supported (Traktir Kopi)' { open_saweria(mut st) }
+		'Bantuan' {
+			st.help_open = true
+			st.help_scroll = 0
+		}
+		'Keluar' { exit(0) }
+		else {}
+	}
 }
 
 fn tui_tick(mut st TuiState, elapsed i64) bool {
@@ -580,9 +1145,13 @@ fn tui_tick(mut st TuiState, elapsed i64) bool {
 		if task.is_done() {
 			if res := task.poll() {
 				if res.len > 0 {
-					st.candles = res
-					refresh_stats(mut st)
-					st.toast.show('Data refreshed (${res.len} candles)')
+					st.mem[st.task_native] = res
+					if st.task_native == st.sym.native {
+						st.candles = res
+						st.source = if st.sym.market == 'crypto' { 'Indodax' } else { 'Yahoo' }
+						refresh_stats(mut st)
+						st.toast.show('Data refreshed (${res.len} candles)')
+					}
 				}
 			}
 			st.task = none
@@ -600,29 +1169,247 @@ fn tui_tick(mut st TuiState, elapsed i64) bool {
 	return dirty
 }
 
+// help_overlay_node builds the centered help panel (oracle
+// helpView): title with scroll position plus the visible window
+// of help lines, painted solid over the UI.
+fn help_overlay_node(st &TuiState) vtui.Node {
+	mut w := st.term_w - 8
+	if w > 68 {
+		w = 68
+	}
+	if w < 24 {
+		w = 24
+	}
+	lines := help_lines()
+	rows := help_max_rows(st)
+	start := if st.help_scroll > help_max_scroll(st) { help_max_scroll(st) } else { st.help_scroll }
+	mut end := start + rows
+	if end > lines.len {
+		end = lines.len
+	}
+	maxs := help_max_scroll(st)
+	title := if maxs > 0 { 'bantuan · ${start + 1}–${end}/${lines.len}' } else { 'bantuan' }
+	mut nodes := []vtui.Node{}
+	mut th := tnode(title, st.theme.accent)
+	th.bold = true
+	nodes << th
+	for i in start .. end {
+		nodes << tnode(lines[i], st.theme.fg)
+	}
+	mut b := vtui.box(vtui.Layout{
+		direction: .column
+		width:     w
+		padding:   1
+	}, st.bg_root, nodes)
+	b.layout.absolute = true
+	b.layout.offset_x = (st.term_w - w) / 2
+	if b.layout.offset_x < 0 {
+		b.layout.offset_x = 0
+	}
+	b.layout.offset_y = 1
+	b.bg = st.bg_root
+	b.paint_bg = true
+	return b
+}
+
+// help_lines is the static help overlay content (mirrors the
+// oracle help groups, with VOCaS bindings where they differ).
+fn help_lines() []string {
+	return [
+		'Navigasi',
+		'  ctrl+p        command palette',
+		'  ?             tampilkan / tutup bantuan',
+		'  tab / ]       tab berikutnya (profil aktif)',
+		'  shift+tab / [ tab sebelumnya',
+		'  1 / 2 / 3     profil Crypto / IDX / US',
+		'  j / k         scroll laporan',
+		'  s             toggle sidebar',
+		'  n / b         siklus tab (alias)',
+		'  esc           tutup overlay',
+		'  ctrl+c / q    keluar',
+		'',
+		'Leader (ctrl+x)',
+		'  n             buka simbol (tab baru)',
+		'  w             tutup tab aktif',
+		'  p             profil berikutnya',
+		'  b             toggle sidebar',
+		'  r             refresh laporan',
+		'  c             lihat status cache',
+		'  e             ekspor JSON',
+		'  q             keluar',
+		'',
+		'Tampilan',
+		'  ctrl+p → tema      preview langsung, esc batal',
+		'  ctrl+p → chart days jumlah candle grafik (10–365)',
+		'  ctrl+p → supported buka Saweria di browser',
+		'  config theme       tema awal dari config.json',
+		'',
+		'v0.1.0 · data Indodax/Yahoo',
+		'j/k scroll · esc tutup',
+	]
+}
+
+fn help_max_rows(st &TuiState) int {
+	rows := st.term_h - 2
+	return if rows < 1 { 1 } else { rows }
+}
+
+fn help_max_scroll(st &TuiState) int {
+	ms := help_lines().len - help_max_rows(st)
+	return if ms < 0 { 0 } else { ms }
+}
+
+// main_viewport_rows is how many report lines fit in the main
+// pane below chart/sparkline at the current terminal size.
+fn main_viewport_rows(st &TuiState) int {
+	bar_h := if st.term_h <= 28 { 1 } else { 3 }
+	_, chh, _ := chart_dims(st.term_w, st.term_h)
+	vp := (st.term_h - bar_h * 2 - 2) - (chh + 8)
+	return if vp < 1 { 1 } else { vp }
+}
+
+fn help_page_size(st &TuiState) int {
+	p := help_max_rows(st) - 1
+	return if p < 1 { 1 } else { p }
+}
+
+fn help_key(mut st TuiState, e &tui.Event) bool {
+	maxs := help_max_scroll(&st)
+	page := help_page_size(&st)
+	u := e.utf8
+	if u == 'j' || e.code == .down {
+		st.help_scroll += 1
+	} else if u == 'k' || e.code == .up {
+		st.help_scroll -= 1
+	} else if u == 'g' || e.code == .home {
+		st.help_scroll = 0
+	} else if u == 'G' || e.code == .end {
+		st.help_scroll = maxs
+	} else if e.code == .f && e.modifiers.has(.ctrl) {
+		st.help_scroll += page
+	} else if e.code == .b && e.modifiers.has(.ctrl) {
+		st.help_scroll -= page
+	} else if e.code == .escape || e.code == .enter || u == 'q' || u == '?' || u == ' ' {
+		st.help_open = false
+		st.help_scroll = 0
+	}
+	if st.help_scroll < 0 {
+		st.help_scroll = 0
+	}
+	if st.help_scroll > maxs {
+		st.help_scroll = maxs
+	}
+	return true
+}
+
 fn tui_key(mut st TuiState, e &tui.Event) bool {
+	if st.help_open {
+		return help_key(mut st, e)
+	}
 	if st.palette.is_open() {
 		handled := st.palette.handle_key(e.code, e.utf8, e.modifiers.has(.ctrl),
 			e.modifiers.has(.alt))
 		if !st.palette.is_open() && e.code == .enter {
 			cmd := st.palette.selected() or { '' }
 			if cmd.len > 0 {
-				run_palette_action(mut st, cmd)
+				run_mode_action(mut st, cmd)
+			} else {
+				// No entry matched the typed text: symbol mode
+				// opens the text as a symbol; days mode parses
+				// it as a number (oracle prompt behavior).
+				q := st.palette.input.text.trim_space()
+				if q.len > 0 {
+					match st.palette_mode {
+						'symbol' { open_symbol_input(mut st, q) }
+						'days' {
+							n := q.int()
+							if n > 0 {
+								set_chart_days(mut st, n)
+							} else {
+								st.toast.show('chart days harus angka 10..365')
+							}
+						}
+						else {}
+					}
+				}
+				st.palette_mode = 'main'
 			}
+		} else if !st.palette.is_open() && e.code == .escape {
+			if st.palette_mode == 'theme' {
+				apply_theme_name(mut st, st.theme_before)
+			}
+			st.palette_mode = 'main'
+		} else if st.palette.is_open() && st.palette_mode == 'theme' {
+			preview_theme_from_palette(mut st)
 		}
 		return handled
+	}
+	// Leader sequences (ctrl+x then key; oracle keymap defaults).
+	if st.leader {
+		st.leader = false
+		match e.utf8 {
+			'n' { open_symbol_mode(mut st) }
+			'w' { close_tab(mut st) }
+			'b' {
+				st.sidebar_on = !st.sidebar_on
+				on_off := if st.sidebar_on { 'on' } else { 'off' }
+				add_log(mut st, 'sidebar ${on_off}')
+			}
+			'p' { switch_to_market(mut st, next_profile_market(st.sym.market)) }
+			'r' {
+				add_log(mut st, 'refresh ${st.sym.native}')
+				start_refresh(mut st, true)
+			}
+			'c' { st.toast.show(cache_info_text(&st)) }
+			'e' { export_candles(mut st, false) }
+			'q' { exit(0) }
+			else {}
+		}
+		return true
+	}
+	if e.code == .x && e.modifiers.has(.ctrl) {
+		st.leader = true
+		return true
 	}
 	if e.code == .p && e.modifiers.has(.ctrl) {
 		open_palette(mut st)
 		return true
 	}
-	if e.code == .n {
-		cycle_symbol(mut st, 1)
+	if e.utf8 == '?' {
+		st.help_open = true
+		st.help_scroll = 0
 		return true
 	}
-	if e.code == .b {
-		cycle_symbol(mut st, -1)
+	if e.code == .tab {
+		if e.modifiers.has(.shift) {
+			cycle_symbol(mut st, -1)
+		} else {
+			cycle_symbol(mut st, 1)
+		}
 		return true
+	}
+	match e.utf8 {
+		'n' {
+			cycle_symbol(mut st, 1)
+			return true
+		}
+		'b' {
+			cycle_symbol(mut st, -1)
+			return true
+		}
+		']' {
+			cycle_symbol(mut st, 1)
+			return true
+		}
+		'[' {
+			cycle_symbol(mut st, -1)
+			return true
+		}
+		's' {
+			st.sidebar_on = !st.sidebar_on
+			return true
+		}
+		else {}
 	}
 	if e.code == ._1 {
 		switch_to_market(mut st, 'crypto')
@@ -636,6 +1423,32 @@ fn tui_key(mut st TuiState, e &tui.Event) bool {
 		switch_to_market(mut st, 'us')
 		return true
 	}
+	// Report-pane scroll (oracle j/k/g/G + page keys).
+	u2 := e.utf8
+	if u2 == 'j' || e.code == .down {
+		st.main_scroll += 1
+		return true
+	}
+	if u2 == 'k' || e.code == .up {
+		st.main_scroll -= 1
+		return true
+	}
+	if u2 == 'g' || e.code == .home {
+		st.main_scroll = 0
+		return true
+	}
+	if u2 == 'G' || e.code == .end {
+		st.main_scroll = 1 << 30
+		return true
+	}
+	if e.code == .f && e.modifiers.has(.ctrl) {
+		st.main_scroll += main_viewport_rows(&st)
+		return true
+	}
+	if e.code == .b && e.modifiers.has(.ctrl) {
+		st.main_scroll -= main_viewport_rows(&st)
+		return true
+	}
 	before := st.tabs.selected
 	if st.tabs.handle_key(e.code) {
 		if st.tabs.selected != before {
@@ -647,25 +1460,40 @@ fn tui_key(mut st TuiState, e &tui.Event) bool {
 }
 
 // run_tui starts the VOCaS terminal UI immediately; candles load
-// in the background via start_refresh (cache hit or network).
-pub fn run_tui(sym Symbol, prof Profile, days int, start_light bool, cfg UserConfig) ! {
+// via start_refresh (session/disk cache hit or network fetch).
+pub fn run_tui(sym Symbol, prof Profile, days int, theme_name string, cfg UserConfig, cfg_path string) ! {
 	mut tabs0 := vtui.new_tabs_state(['Crypto', 'IDX', 'US'])
 	tabs0.set_selected(market_index(sym.market))
 	tw, th := term.get_terminal_size()
+	built := build_theme(theme_name)
 	mut st := &TuiState{
 		sym:     sym
 		prof:    prof
 		days:    days
 		cfg:     cfg
-		symbols: prof.symbols
-		term_w:  if tw > 0 { tw } else { 80 }
-		term_h:  if th > 0 { th } else { 24 }
-		tabs:    tabs0
-		palette: vtui.new_command_palette(['Refresh data', 'Toggle theme', 'About VOCaS'])
-		toast:   vtui.new_toast('VOCaS TUI — Ctrl+P for commands')
-		light:   start_light
-		theme:   if start_light { vtui.light_theme() } else { vtui.default_theme() }
+		cfg_path: cfg_path
+		symbols: prof.symbols.clone()
+		symbols_by_market: {
+			sym.market: prof.symbols.clone()
+		}
+		last_native: {}
+		mem:         {}
+		chart_days:  if prof.chart_days > 0 { prof.chart_days } else { 90 }
+		term_w:      if tw > 0 { tw } else { 80 }
+		term_h:      if th > 0 { th } else { 24 }
+		tabs:        tabs0
+		palette:     vtui.new_command_palette(['Buka simbol…', 'Keluar'])
+		toast:       vtui.new_toast('VOCaS TUI — Ctrl+P perintah · ? bantuan')
+		theme_name:  built.name
+		theme:       built.theme
+		bg_root:     built.bg
+		bg_side:     built.side
+		up_color:    built.up
+		down_color:  built.down
+		warn_color:  built.warn
 	}
+	st.cfg.theme = built.name
+	add_log(mut st, 'mulai · ${prof.symbols.len} tab')
 	start_refresh(mut st, false)
 	mut app := vtui.new_app(fn [st] () vtui.Node { return build_tree(st) })
 	app.title = 'VOCaS'

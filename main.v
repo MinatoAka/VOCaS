@@ -54,7 +54,7 @@ fn main() {
 	if want_tui {
 		// TUI opens immediately; candles load in the background
 		// (cache hit or network fetch via the palette refresh task).
-		run_tui(sym, prof, config_days(cfg), cfg.theme == 'light', cfg)!
+		run_tui(sym, prof, config_days(cfg), cfg.theme, cfg, config_path)!
 		return
 	}
 	candles := fetch_candles(sym, config_days(cfg), prof) or {

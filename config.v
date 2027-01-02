@@ -6,6 +6,7 @@ import os
 // RawProfile mirrors the Go rawProfile JSON shape (omitempty
 // semantics: zero/absent fields keep the built-in defaults).
 struct RawProfile {
+pub mut:
 	symbols                 []string @[json: 'symbols']
 	sma                     []int  @[json: 'sma']
 	ema_fast                int    @[json: 'ema_fast']
@@ -19,7 +20,9 @@ struct RawProfile {
 }
 
 struct RawConfig {
+pub mut:
 	market       string                  @[json: 'market']
+	profile      string                  @[json: 'profile']
 	theme        string                  @[json: 'theme']
 	history_days int                     @[json: 'history_days']
 	profiles     map[string]RawProfile @[json: 'profiles']
@@ -111,4 +114,125 @@ pub fn profile_from_config(cfg UserConfig, market string) Profile {
 // NewChronos default of 1855 days.
 pub fn config_days(cfg UserConfig) int {
 	return if cfg.history_days > 0 { cfg.history_days } else { 1855 }
+}
+
+// profile_config_name maps a market to its config.json profile key.
+fn profile_config_name(market string) string {
+	return match market {
+		'idx' { 'stock' }
+		'us' { 'us' }
+		else { 'crypto' }
+	}
+}
+
+// --- Persistence (oracle internal/config/save.go semantics) ---
+// Writes go through the typed RawConfig round-trip like the Go
+// oracle: fields outside the struct are dropped on rewrite, and a
+// file that fails to decode is never overwritten.
+
+fn load_raw(path string) ?RawConfig {
+	if !os.exists(path) {
+		return RawConfig{ profiles: map[string]RawProfile{} }
+	}
+	text := os.read_file(path) or { return none }
+	return json2.decode[RawConfig](text, json2.DecoderOptions{}) or { return none }
+}
+
+fn write_raw(path string, raw RawConfig) bool {
+	if path.len == 0 {
+		return false
+	}
+	out := json2.encode[RawConfig](raw)
+	os.write_file(path, out + '\n') or { return false }
+	return true
+}
+
+fn save_theme_cfg(path string, name string) bool {
+	mut raw := load_raw(path) or { return false }
+	raw.theme = name
+	return write_raw(path, raw)
+}
+
+fn same_native_for(market string, a string, b string) bool {
+	sa := parse_symbol_for(market, a) or { return false }
+	sb := parse_symbol_for(market, b) or { return false }
+	return sa.native == sb.native
+}
+
+// merge_symbols_cfg appends not-yet-present symbols (canonical
+// display form) to the market profile's symbols in config.json.
+fn merge_symbols_cfg(path string, market string, symbols []string) bool {
+	if path.len == 0 || symbols.len == 0 {
+		return false
+	}
+	mut raw := load_raw(path) or { return false }
+	if raw.profiles.len == 0 {
+		raw.profiles = map[string]RawProfile{}
+	}
+	pname := profile_config_name(market)
+	mut prof := raw.profiles[pname]
+	mut changed := false
+	for sym in symbols {
+		mut found := false
+		for s in prof.symbols {
+			if same_native_for(market, s, sym) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			mut canon := sym
+			if parsed := parse_symbol_for(market, sym) {
+				canon = parsed.display()
+			}
+			prof.symbols << canon
+			changed = true
+		}
+	}
+	if !changed {
+		return true
+	}
+	raw.profiles[pname] = prof
+	return write_raw(path, raw)
+}
+
+fn remove_symbol_cfg(path string, market string, canonical string) bool {
+	if path.len == 0 {
+		return false
+	}
+	mut raw := load_raw(path) or { return false }
+	if raw.profiles.len == 0 {
+		return true
+	}
+	pname := profile_config_name(market)
+	mut prof := raw.profiles[pname]
+	mut kept := []string{}
+	mut changed := false
+	for s in prof.symbols {
+		if same_native_for(market, s, canonical) {
+			changed = true
+			continue
+		}
+		kept << s
+	}
+	if !changed {
+		return true
+	}
+	prof.symbols = kept
+	raw.profiles[pname] = prof
+	return write_raw(path, raw)
+}
+
+fn set_chart_days_cfg(path string, profile string, days int) bool {
+	if path.len == 0 || profile.len == 0 {
+		return false
+	}
+	mut raw := load_raw(path) or { return false }
+	if raw.profiles.len == 0 {
+		raw.profiles = map[string]RawProfile{}
+	}
+	mut prof := raw.profiles[profile]
+	prof.chart_days = days
+	raw.profiles[profile] = prof
+	return write_raw(path, raw)
 }

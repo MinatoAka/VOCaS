@@ -32,7 +32,7 @@ fn test_build_tree_shape() {
 }
 
 fn test_palette_commands_include_profiles_and_symbols() {
-	st := &TuiState{
+	mut st := &TuiState{
 		sym: Symbol{
 			market: 'crypto'
 			code:   'BTC'
@@ -46,11 +46,17 @@ fn test_palette_commands_include_profiles_and_symbols() {
 		theme:   vtui.default_theme()
 	}
 	cmds := palette_commands(st)
-	assert 'Profile: IDX' in cmds
-	assert 'Profile: US' in cmds
-	assert 'Symbol: ETH/IDR' in cmds
-	assert 'Clear cache' in cmds
-	assert 'Quit' in cmds
+	assert 'Profil IDX (Yahoo)' in cmds
+	assert 'Profil US/Yahoo universal' in cmds
+	assert 'Buka simbol…' in cmds
+	assert 'Tutup tab' in cmds
+	assert 'Keluar' in cmds
+	// Symbol mode lists open tabs first, then the catalog.
+	st.palette_mode = 'symbol'
+	scmds := palette_commands(st)
+	assert scmds[0] == 'BTC/IDR · Bitcoin'
+	assert 'ETH/IDR · Ethereum · ethereum ether eth' !in scmds
+	assert 'DOGE/IDR · Dogecoin · dogecoin doge meme' in scmds
 	cw, chh, wide := chart_dims(100, 30)
 	assert cw == 48 && chh == 8 && wide
 	cw2, chh2, wide2 := chart_dims(50, 20)
