@@ -104,14 +104,7 @@ fn chart_dims(term_w int, term_h int) (int, int, bool) {
 	// 48 columns that leaves wide terminals half empty.
 	mut side_est := 0
 	if term_w >= 64 {
-		mut s := term_w / 4
-		if s < 20 {
-			s = 20
-		}
-		if s > 30 {
-			s = 30
-		}
-		side_est = s
+		side_est = side_width(term_w)
 	}
 	avail := term_w - side_est - 8
 	mut w := avail * 4 / 5
@@ -123,6 +116,34 @@ fn chart_dims(term_w int, term_h int) (int, int, bool) {
 	}
 	h := if term_h <= 22 { 4 } else if term_h < 30 { 6 } else { 8 }
 	return w, h, term_w >= 64
+}
+
+// side_width is the sidebar width rule shared by the sidebar
+// itself, the chart estimate, and the stats wrapping width.
+fn side_width(term_w int) int {
+	mut s := term_w / 4
+	if s < 20 {
+		s = 20
+	}
+	if s > 30 {
+		s = 30
+	}
+	return s
+}
+
+// stats_avail_w is the report pane's text width: terminal width
+// minus body padding (2) and main-column padding (2), minus
+// the sidebar and row gap when the sidebar is shown.
+fn stats_avail_w(st &TuiState) int {
+	_, _, show_side := chart_dims(st.term_w, st.term_h)
+	mut avail := st.term_w - 4
+	if show_side && st.sidebar_on {
+		avail -= side_width(st.term_w) + 1
+	}
+	if avail < 10 {
+		avail = 10
+	}
+	return avail
 }
 
 fn last_n(closes []f64, n int) []f64 {
@@ -462,16 +483,57 @@ fn spb(text string, fg tui.Color) vtui.Span {
 	return vtui.Span{ text: text, fg: fg, has_fg: true, bold: true }
 }
 
-// span_node builds a text node from styled runs (plain text is
-// the concatenation, so layout measures the full line).
-fn span_node(parts []vtui.Span) vtui.Node {
-	mut plain := ''
+// spans_width sums span text widths in runes (all VOCaS stat
+// glyphs — arrows, blocks, middots — are single-cell in vtui).
+fn spans_width(parts []vtui.Span) int {
+	mut w := 0
 	for p in parts {
-		plain += p.text
+		w += p.text.runes().len
 	}
-	mut n := vtui.text_node(plain)
-	n.spans = parts
-	return n
+	return w
+}
+
+// pack_span_groups lays atomic styled groups (one SMA period,
+// one OHLCV field, ...) onto lines no wider than avail, so
+// wrapping follows the real pane width instead of terminal
+// breakpoints. The first line starts with label; continuation
+// lines start with indent. One node per line, so the report
+// viewport row accounting stays exact.
+fn pack_span_groups(label []vtui.Span, groups [][]vtui.Span, avail int, indent string, gap string, fg tui.Color) []vtui.Node {
+	mut lines := []vtui.Node{}
+	mut cur := label.clone()
+	mut cur_w := spans_width(cur)
+	mut has_group := false
+	for g in groups {
+		gw := spans_width(g)
+		gap_w := gap.runes().len
+		if has_group && cur_w + gap_w + gw > avail {
+			lines << vtui.span_node(cur)
+			cur = if indent.len > 0 { [sp(indent, fg)] } else { []vtui.Span{} }
+			cur_w = spans_width(cur)
+			has_group = false
+		}
+		if has_group {
+			cur << sp(gap, fg)
+			cur_w += gap_w
+		}
+		for s in g {
+			cur << s
+		}
+		cur_w += gw
+		has_group = true
+	}
+	if cur.len > 0 || lines.len == 0 {
+		lines << vtui.span_node(cur)
+	}
+	return lines
+}
+
+// wrap_text_lines word-wraps one styled line to avail via
+// vtui.wrapped_spans_node and returns the per-line nodes.
+fn wrap_text_lines(text string, fg tui.Color, bold bool, avail int) []vtui.Node {
+	s := vtui.Span{ text: text, fg: fg, has_fg: true, bold: bold }
+	return vtui.wrapped_spans_node([s], avail).children
 }
 
 // tabs_line_node renders the market tabs as one styled text row
@@ -568,8 +630,11 @@ fn build_tree(st &TuiState) vtui.Node {
 	// The cross line is built with the report lines below.
 	// Report lines, grouped with blank separators and semantic
 	// colors (labels bold/dim, arrows and distances up/down).
-	sep := if st.term_w < 72 { ' ' } else { '   ' }
-	rule_w := if st.term_w < 72 { 28 } else if st.term_w < 100 { 40 } else { 48 }
+	avail_w := stats_avail_w(st)
+	mut rule_w := avail_w
+	if rule_w > 48 {
+		rule_w = 48
+	}
 	mut stats := []vtui.Node{}
 	if st.candles.len == 0 {
 		stats << tnode('Loading ${st.sym.native}…', st.theme.fg)
@@ -584,43 +649,29 @@ fn build_tree(st &TuiState) vtui.Node {
 			}
 		}
 		price_parts << sp('  ${last.date}', st.theme.dim_fg)
-		stats << span_node(price_parts)
+		stats << vtui.span_node(price_parts)
 		mut src := st.source
 		if src.len == 0 {
 			src = 'cache'
 		}
-		if st.term_w < 100 {
-			stats << tnode('${src} · umur ${cache_age_str(st.sym.native)}', st.theme.dim_fg)
-			stats << tnode('${fmt_full(f64(st.candles.len))} candles · ${st.candles[0].date}..${last.date}', st.theme.dim_fg)
-		} else {
-			stats << tnode('${src} · umur ${cache_age_str(st.sym.native)} · ${fmt_full(f64(st.candles.len))} candles · ${st.candles[0].date}..${last.date}', st.theme.dim_fg)
+		for ln in wrap_text_lines('${src} · umur ${cache_age_str(st.sym.native)} · ${fmt_full(f64(st.candles.len))} candles · ${st.candles[0].date}..${last.date}', st.theme.dim_fg, false, avail_w) {
+			stats << ln
 		}
 		stats << tnode(repeat_str('·', rule_w), st.theme.dim_fg)
-		// On narrow terminals the SMA line wraps after the second
-		// period (continuation indented to the label width) so
-		// decimal-compact values never clip.
-		mut sma_lines := []vtui.Node{}
-		mut sma_spans := [spb('SMA ', st.theme.accent)]
-		for i, p in st.prof.sma_periods {
-			if i > 0 {
-				if st.term_w < 72 || (st.term_w < 100 && i == 2) {
-					sma_lines << span_node(sma_spans)
-					sma_spans = [sp('    ', st.theme.fg)]
-				} else {
-					sma_spans << sp(sep, st.theme.fg)
-				}
-			}
+		// One atomic group per period; packing follows the real
+		// pane width so full official nominals never clip, and
+		// continuation lines indent to the label width.
+		mut sma_groups := [][]vtui.Span{}
+		for p in st.prof.sma_periods {
 			if v := sma_last(closes, p) {
 				arrow := if last.close >= v { '↑' } else { '↓' }
 				acol := if last.close >= v { st.up_color } else { st.down_color }
-				sma_spans << sp('${p} ${cur_fmt(st.sym.quote, v)} ', st.theme.fg)
-				sma_spans << sp(arrow, acol)
+				sma_groups << [sp('${p} ${cur_fmt(st.sym.quote, v)} ', st.theme.fg), sp(arrow, acol)]
 			} else {
-				sma_spans << sp('${p} n/a', st.theme.dim_fg)
+				sma_groups << [sp('${p} n/a', st.theme.dim_fg)]
 			}
 		}
-		sma_lines << span_node(sma_spans)
-		for ln in sma_lines {
+		for ln in pack_span_groups([spb('SMA ', st.theme.accent)], sma_groups, avail_w, '    ', '   ', st.theme.fg) {
 			stats << ln
 		}
 		trend_col := if trend == 'Bullish' {
@@ -630,63 +681,41 @@ fn build_tree(st &TuiState) vtui.Node {
 		} else {
 			st.theme.dim_fg
 		}
-		if st.term_w < 72 {
-			stats << span_node([
-				spb('EMA ', st.theme.accent),
-				sp('${st.prof.ema_fast} ${cur_fmt(st.sym.quote, ema_fast)}${sep}${st.prof.ema_slow} ${cur_fmt(st.sym.quote, ema_slow)}', st.theme.fg),
-			])
-			stats << span_node([
-				sp('    tren ', st.theme.fg),
-				sp(trend, trend_col),
-			])
-		} else {
-			stats << span_node([
-				spb('EMA ', st.theme.accent),
-				sp('${st.prof.ema_fast} ${cur_fmt(st.sym.quote, ema_fast)}${sep}${st.prof.ema_slow} ${cur_fmt(st.sym.quote, ema_slow)}  tren ', st.theme.fg),
-				sp(trend, trend_col),
-			])
+		mut ema_groups := [][]vtui.Span{}
+		ema_groups << [sp('${st.prof.ema_fast} ${cur_fmt(st.sym.quote, ema_fast)}', st.theme.fg)]
+		ema_groups << [sp('${st.prof.ema_slow} ${cur_fmt(st.sym.quote, ema_slow)}', st.theme.fg)]
+		ema_groups << [sp('tren ', st.theme.fg), sp(trend, trend_col)]
+		for ln in pack_span_groups([spb('EMA ', st.theme.accent)], ema_groups, avail_w, '    ', '   ', st.theme.fg) {
+			stats << ln
 		}
 		if kind.len > 0 {
 			when := if ago == 0 { 'candle terakhir' } else { '${ago} candle lalu' }
 			side_word := if side == 'above' { 'atas' } else { 'bawah' }
 			ccol2 := if kind == 'death' { st.down_color } else { st.up_color }
-			stats << tnode('Cross ${kind} · ${when} · harga di ${side_word} EMA${st.prof.ema_fast}', ccol2)
+			for ln in wrap_text_lines('Cross ${kind} · ${when} · harga di ${side_word} EMA${st.prof.ema_fast}', ccol2, false, avail_w) {
+				stats << ln
+			}
 		} else {
-			stats << tnode('Cross — (tidak ada cross fresh)', st.theme.dim_fg)
+			for ln in wrap_text_lines('Cross — (tidak ada cross fresh)', st.theme.dim_fg, false, avail_w) {
+				stats << ln
+			}
 		}
-		if st.term_w < 72 {
-			stats << span_node([
-				sp('O ', st.theme.dim_fg),
-				sp('${cur_fmt(st.sym.quote, last.open)}  ', st.theme.fg),
-				sp('H ', st.theme.dim_fg),
-				sp('${cur_fmt(st.sym.quote, last.high)}', st.theme.fg),
-			])
-			stats << span_node([
-				sp('L ', st.theme.dim_fg),
-				sp('${cur_fmt(st.sym.quote, last.low)}  ', st.theme.fg),
-				sp('Vol ', st.theme.dim_fg),
-				sp('${fmt_full(last.volume)}', st.theme.fg),
-			])
-		} else {
-			stats << span_node([
-				sp('O ', st.theme.dim_fg),
-				sp('${cur_fmt(st.sym.quote, last.open)}  ', st.theme.fg),
-				sp('H ', st.theme.dim_fg),
-				sp('${cur_fmt(st.sym.quote, last.high)}  ', st.theme.fg),
-				sp('L ', st.theme.dim_fg),
-				sp('${cur_fmt(st.sym.quote, last.low)}  ', st.theme.fg),
-				sp('Vol ', st.theme.dim_fg),
-				sp('${fmt_full(last.volume)}', st.theme.fg),
-			])
+		mut ohlcv_groups := [][]vtui.Span{}
+		ohlcv_groups << [sp('O ', st.theme.dim_fg), sp(cur_fmt(st.sym.quote, last.open), st.theme.fg)]
+		ohlcv_groups << [sp('H ', st.theme.dim_fg), sp(cur_fmt(st.sym.quote, last.high), st.theme.fg)]
+		ohlcv_groups << [sp('L ', st.theme.dim_fg), sp(cur_fmt(st.sym.quote, last.low), st.theme.fg)]
+		ohlcv_groups << [sp('Vol ', st.theme.dim_fg), sp(fmt_full(last.volume), st.theme.fg)]
+		for ln in pack_span_groups([]vtui.Span{}, ohlcv_groups, avail_w, '', '  ', st.theme.fg) {
+			stats << ln
 		}
 		stats << tnode(repeat_str('·', rule_w), st.theme.dim_fg)
 		mut sr_head := 'S&R mingguan · ${st.prof.sr_weeks} minggu · tol ${st.prof.sr_tol_pct:.1f}%'
 		if st.prof.sr_cluster_pct > 0 {
 			sr_head += ' · cluster ${st.prof.sr_cluster_pct:.1f}%'
 		}
-		mut srh := tnode(sr_head, st.theme.accent)
-		srh.bold = true
-		stats << srh
+		for ln in wrap_text_lines(sr_head, st.theme.accent, true, avail_w) {
+			stats << ln
+		}
 		if st.sr_lines.len > 0 {
 			for i, line in st.sr_lines {
 				if i == st.sr_price_idx {
@@ -707,9 +736,9 @@ fn build_tree(st &TuiState) vtui.Node {
 			stats << tnode('  n/a (butuh >=10 minggu)', st.theme.dim_fg)
 		}
 		stats << tnode(repeat_str('·', rule_w), st.theme.dim_fg)
-		mut seah := tnode('Seasonality · ${st.prof.season_years} tahun · ${st.season_months} bulan', st.theme.accent)
-		seah.bold = true
-		stats << seah
+		for ln in wrap_text_lines('Seasonality · ${st.prof.season_years} tahun · ${st.season_months} bulan', st.theme.accent, true, avail_w) {
+			stats << ln
+		}
 		if st.season_lines.len > 0 {
 			for i, line in st.season_lines {
 				mut scol := st.theme.fg
@@ -722,7 +751,7 @@ fn build_tree(st &TuiState) vtui.Node {
 					}
 				}
 				if bar_n > 0 {
-					stats << span_node([sp(line, scol), sp('  ${repeat_str('█', bar_n)}', scol)])
+					stats << vtui.span_node([sp(line, scol), sp('  ${repeat_str('█', bar_n)}', scol)])
 				} else {
 					stats << tnode(line, scol)
 				}
@@ -731,7 +760,9 @@ fn build_tree(st &TuiState) vtui.Node {
 			stats << tnode('  n/a (butuh >=365 candle)', st.theme.dim_fg)
 		}
 		for b in st.season_bullets {
-			stats << tnode('· ${b}', st.theme.fg)
+			for ln in wrap_text_lines('· ${b}', st.theme.fg, false, avail_w) {
+				stats << ln
+			}
 		}
 	}
 	cw, chh, show_side := chart_dims(st.term_w, st.term_h)
@@ -811,13 +842,7 @@ fn build_tree(st &TuiState) vtui.Node {
 	// the main pane, not stacked here. Budget trimming drops
 	// lines lowest-priority first (LOG > CACHE > SYSINFO; tabs
 	// never drop) so the footer stays on screen when short.
-	mut side_w := st.term_w / 4
-	if side_w < 20 {
-		side_w = 20
-	}
-	if side_w > 30 {
-		side_w = 30
-	}
+	side_w := side_width(st.term_w)
 	inner_w := side_w - 2
 	mut sec_headers := []string{}
 	mut sec_rows := [][]vtui.Node{}

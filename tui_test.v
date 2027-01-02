@@ -1,6 +1,7 @@
 module main
 
 import v_tui.vtui
+import v_tui.vtui.lowlevel as ll
 
 fn test_sysinfo_lines_present() {
 	lines := sysinfo_lines()
@@ -101,8 +102,9 @@ fn test_build_theme_registry() {
 	assert build_theme('nope').name == 'dark'
 	mono := build_theme('mono')
 	assert mono.bg.r == 0 && mono.bg.g == 0 && mono.bg.b == 0
-	// Light accents (Tokyo Night) need dark text on accent fills.
-	assert dark.theme.accent_fg.r == 31
+	// Light accents (Tokyo Night) get black text on accent fills
+	// (vtui.contrast_fg picks by WCAG ratio); deep accents keep white.
+	assert dark.theme.accent_fg.r == 0 && dark.theme.accent_fg.g == 0 && dark.theme.accent_fg.b == 0
 	assert light.theme.accent_fg.r == 255
 	assert theme_name_by_label('Dracula') == 'dracula'
 	assert theme_name_by_label('Nope') == 'dark'
@@ -212,4 +214,113 @@ fn test_open_close_tab_state() {
 	// The last tab of a profile cannot be closed.
 	close_tab(mut st)
 	assert st.symbols.len == 1 && st.sym.native == 'BTCIDR'
+}
+
+fn test_pack_span_groups_atomic() {
+	fg := vtui.default_theme().fg
+	mut groups := [][]vtui.Span{}
+	groups << [sp('20 Rp 111.111 ', fg)]
+	groups << [sp('50 Rp 222.222 ', fg)]
+	groups << [sp('200 Rp 333.333', fg)]
+	lines := pack_span_groups([spb('SMA ', fg)], groups, 24, '    ', '   ', fg)
+	assert lines.len >= 2
+	for ln in lines {
+		assert spans_width(ln.spans) <= 24
+	}
+	mut joined := ''
+	for ln in lines {
+		for s in ln.spans {
+			joined += s.text
+		}
+		joined += '|'
+	}
+	// Groups stay intact on one line (never split mid-period).
+	assert joined.contains('200 Rp 333.333')
+	assert joined.contains('50 Rp 222.222')
+}
+
+fn snapshot_at(st &TuiState, w int, h int) string {
+	mut root := build_tree(st)
+	vtui.layout_root(mut root, w, h)
+	mut b := ll.new_cell_buffer(w, h)
+	vtui.paint_node(mut b, root, st.theme.bg)
+	return vtui.snapshot_text(&b)
+}
+
+fn test_snapshot_layout_sizes() {
+	mut candles := []Candle{}
+	for i in 0 .. 220 {
+		close := 850_000_000.0 + f64((i * 7919) % 90000) * 100.0
+		candles << Candle{
+			date:   '2027-01-02'
+			open:   close
+			high:   close * 1.01
+			low:    close * 0.99
+			close:  close
+			volume: 1234567.0
+		}
+	}
+	mut st := &TuiState{
+		sym: Symbol{
+			market: 'crypto'
+			code:   'BTC'
+			quote:  'IDR'
+			native: 'BTCIDR'
+		}
+		prof:       profile_for('crypto')
+		candles:    candles
+		symbols:    ['BTC/IDR', 'ETH/IDR', 'SOL/IDR']
+		tabs:       vtui.new_tabs_state(['Crypto', 'IDX', 'US'])
+		palette:    vtui.new_command_palette(['Refresh data'])
+		toast:      vtui.new_toast('hi')
+		theme:      build_theme('dark').theme
+		chart_days: 90
+	}
+	// 64x24: frame complete, official nominals visible, footer on screen.
+	st.term_w = 64
+	st.term_h = 24
+	st.main_scroll = 0
+	cap64 := snapshot_at(st, 64, 24)
+	assert cap64.split('\n').len == 24
+	assert cap64.contains('Rp ')
+	assert cap64.contains('SMA')
+	assert cap64.contains('Ctrl+P')
+	assert !cap64.contains('Loading')
+	// 80x24: SMA 200 wraps whole onto line 2, not clipped.
+	st.term_w = 80
+	cap80 := snapshot_at(st, 80, 24)
+	assert cap80.split('\n').len == 24
+	assert cap80.contains('200 Rp ')
+	// Scrolled 80x24 pages: EMA/tren and OHLCV/Vol blocks appear
+	// intact on some page (exact row shifts with meta wrap length).
+	mut found_tren := false
+	mut found_vol := false
+	for sc in [0, 4, 8, 12, 16, 20] {
+		st.main_scroll = sc
+		page := snapshot_at(st, 80, 24)
+		if page.contains('tren') {
+			found_tren = true
+		}
+		if page.contains('Vol ') {
+			found_vol = true
+		}
+	}
+	assert found_tren && found_vol
+	st.main_scroll = 0
+	// 120x40: wide frame shows SMA line and OHLCV without wrapping splits.
+	st.term_w = 120
+	st.term_h = 40
+	st.main_scroll = 0
+	cap120 := snapshot_at(st, 120, 40)
+	assert cap120.split('\n').len == 40
+	assert cap120.contains('200 Rp ')
+	assert cap120.contains('Vol ')
+	assert cap120.contains('tren')
+	for row in cap120.split('\n') {
+		mut w := 0
+		for g in vtui.split_graphemes(row) {
+			w += vtui.grapheme_width(g)
+		}
+		assert w <= 120
+	}
 }
