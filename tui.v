@@ -1,18 +1,18 @@
 module main
 
 import os
+import term
 import term.ui as tui
 import v_tui.vtui
 
 // TuiState is the VOCaS terminal UI's state (research phase P2):
-// the loaded candles, chart reveal animation, market tabs, the
-// command palette, toast, and the active theme.
+// the loaded candles, market tabs, the command palette, toast,
+// and the active theme.
 struct TuiState {
 mut:
 	sym     Symbol
 	prof    Profile
 	candles []Candle
-	chart   vtui.ChartState
 	tabs    vtui.TabsState
 	palette vtui.CommandPaletteState
 	toast   vtui.ToastState
@@ -40,7 +40,7 @@ fn chart_dims(term_w int, term_h int) (int, int, bool) {
 	if term_w < 56 {
 		w = 24
 	}
-	h := if term_h <= 24 { 6 } else { 8 }
+	h := if term_h <= 24 { 4 } else { 8 }
 	return w, h, term_w >= 64
 }
 
@@ -137,6 +137,25 @@ fn build_tree(st &TuiState) vtui.Node {
 	stats << vtui.text_node('EMA${st.prof.ema_fast}: ${ema_fast:.0f}  EMA${st.prof.ema_slow}: ${ema_slow:.0f}  ${trend}')
 	stats << vtui.text_node(cross_text)
 	cw, chh, show_side := chart_dims(st.term_w, st.term_h)
+	ema_fast_s := last_n(ema_series(closes, st.prof.ema_fast), st.prof.chart_days)
+	ema_slow_s := last_n(ema_series(closes, st.prof.ema_slow), st.prof.chart_days)
+	series := [
+		vtui.ChartSeries{
+			label:  'close'
+			values: window
+			dots:   true
+		},
+		vtui.ChartSeries{
+			label:  'EMA${st.prof.ema_fast}'
+			values: ema_fast_s
+		},
+		vtui.ChartSeries{
+			label:  'EMA${st.prof.ema_slow}'
+			values: ema_slow_s
+			fg:     st.theme.dim_fg
+			has_fg: true
+		},
+	]
 	main_col := vtui.container_node(vtui.Layout{
 		direction: .column
 		grow:      1
@@ -144,7 +163,7 @@ fn build_tree(st &TuiState) vtui.Node {
 		gap:       1
 	}, [
 		vtui.tabs_node_t(st.tabs, st.theme),
-		vtui.chart_state_node_t(st.chart, window, cw, chh, st.theme),
+		vtui.chart_multi_node_t(series, cw, chh, st.theme),
 		vtui.sparkline_node_t(window, cw, st.theme),
 		vtui.container_node(vtui.Layout{ direction: .column }, stats),
 	])
@@ -329,7 +348,6 @@ fn load_symbol(mut st TuiState, sym2 Symbol, prof2 Profile) {
 	st.candles = []
 	st.sr_lines = []
 	st.season_lines = []
-	st.chart = vtui.new_chart_state()
 	start_refresh(mut st, true)
 }
 
@@ -448,7 +466,6 @@ fn tui_tick(mut st TuiState, elapsed i64) bool {
 			if res := task.poll() {
 				if res.len > 0 {
 					st.candles = res
-					st.chart = vtui.new_chart_state()
 					refresh_stats(mut st)
 					st.toast.show('Data refreshed (${res.len} candles)')
 				}
@@ -461,10 +478,6 @@ fn tui_tick(mut st TuiState, elapsed i64) bool {
 		return dirty
 	}
 	st.last_ms = elapsed
-	if st.chart.reveal < 1.0 {
-		st.chart.advance()
-		dirty = true
-	}
 	if st.toast.visible() {
 		st.toast.advance()
 		dirty = true
@@ -523,12 +536,15 @@ fn tui_key(mut st TuiState, e &tui.Event) bool {
 pub fn run_tui(sym Symbol, prof Profile, days int, start_light bool, cfg UserConfig) ! {
 	mut tabs0 := vtui.new_tabs_state(['Crypto', 'IDX', 'US'])
 	tabs0.set_selected(market_index(sym.market))
+	tw, th := term.get_terminal_size()
 	mut st := &TuiState{
 		sym:     sym
 		prof:    prof
 		days:    days
 		cfg:     cfg
 		symbols: prof.symbols
+		term_w:  if tw > 0 { tw } else { 80 }
+		term_h:  if th > 0 { th } else { 24 }
 		tabs:    tabs0
 		palette: vtui.new_command_palette(['Refresh data', 'Toggle theme', 'About VOCaS'])
 		toast:   vtui.new_toast('VOCaS TUI — Ctrl+P for commands')

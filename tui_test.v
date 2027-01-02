@@ -54,7 +54,7 @@ fn test_palette_commands_include_profiles_and_symbols() {
 	cw, chh, wide := chart_dims(100, 30)
 	assert cw == 48 && chh == 8 && wide
 	cw2, chh2, wide2 := chart_dims(50, 20)
-	assert cw2 == 24 && chh2 == 6 && !wide2
+	assert cw2 == 24 && chh2 == 4 && !wide2
 }
 
 fn test_market_and_symbol_helpers() {
