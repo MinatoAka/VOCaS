@@ -40,7 +40,7 @@ fn chart_dims(term_w int, term_h int) (int, int, bool) {
 	if term_w < 56 {
 		w = 24
 	}
-	h := if term_h <= 24 { 4 } else { 8 }
+	h := if term_h <= 22 { 4 } else if term_h < 30 { 6 } else { 8 }
 	return w, h, term_w >= 64
 }
 
@@ -88,6 +88,62 @@ fn sysinfo_lines() []string {
 	return lines
 }
 
+// stat_val formats a stat number; compact mode abbreviates large
+// IDR values (883085000 -> 883M, 1221512285 -> 1.22B) so the stats
+// block fits narrow terminals next to the sidebar.
+fn stat_val(v f64, compact bool) string {
+	if !compact {
+		return '${v:.0f}'
+	}
+	a := if v < 0.0 { -v } else { v }
+	if a >= 1e9 {
+		return '${v / 1e9:.1f}B'
+	}
+	if a >= 1e6 {
+		return '${v / 1e6:.0f}M'
+	}
+	return '${v:.0f}'
+}
+
+// tnode is a text node with an explicit foreground (theme.fg), so
+// light theme text stays readable on the light background.
+fn tnode(s string, fg tui.Color) vtui.Node {
+	mut n := vtui.text_node(s)
+	n.fg = fg
+	return n
+}
+
+// tabs_line_node renders the market tabs as one styled text row
+// (selected tab filled with the accent), instead of the boxed
+// three-row tabs widget.
+fn tabs_line_node(st &TuiState) vtui.Node {
+	names := ['Crypto', 'IDX', 'US']
+	mut plain := ''
+	mut spans := []vtui.Span{}
+	for i, name in names {
+		if i > 0 {
+			plain += '  '
+			spans << vtui.Span{ text: '  ' }
+		}
+		plain += name
+		if i == st.tabs.selected {
+			spans << vtui.Span{
+				text:   name
+				fg:     st.theme.accent_fg
+				bg:     st.theme.accent
+				has_fg: true
+				has_bg: true
+				bold:   true
+			}
+		} else {
+			spans << vtui.Span{ text: name, fg: st.theme.dim_fg, has_fg: true }
+		}
+	}
+	mut n := vtui.text_node(plain)
+	n.spans = spans
+	return n
+}
+
 fn build_tree(st &TuiState) vtui.Node {
 	closes := st.candles.map(it.close)
 	window := last_n(closes, st.prof.chart_days)
@@ -100,12 +156,20 @@ fn build_tree(st &TuiState) vtui.Node {
 	title.fg = st.theme.accent_fg
 	title.bold = true
 	source_id := if st.sym.market == 'crypto' { 'Indodax' } else { 'Yahoo' }
+	// Short terminals get single-row bars so the body (and footer)
+	// fits on screen; taller terminals keep the padded bands.
+	compact_bars := st.term_h <= 28
+	bar_h := if compact_bars { 1 } else { 3 }
+	bar_pad := if compact_bars { 0 } else { 1 }
+	compact_stats := st.term_w < 100
+	bg_root := if st.light { st.theme.bg } else { tui.Color{ r: 24, g: 24, b: 30 } }
+	bg_side := if st.light { tui.Color{ r: 232, g: 235, b: 240 } } else { tui.Color{ r: 40, g: 44, b: 52 } }
 	mut subtitle := vtui.text_node(' ${source_id} · profile ${st.prof.name}')
 	subtitle.fg = st.theme.accent_fg
 	header := vtui.box(vtui.Layout{
 		direction: .row
-		height:    3
-		padding:   1
+		height:    bar_h
+		padding:   bar_pad
 		align:     .center
 	}, st.theme.accent, [title, subtitle])
 
@@ -120,22 +184,26 @@ fn build_tree(st &TuiState) vtui.Node {
 		'Cross none (5 bars)'
 	}
 	mut stats := [
-		vtui.text_node(if st.candles.len == 0 {
+		tnode(if st.candles.len == 0 {
 			'Loading ${st.sym.native}…'
 		} else {
-			'last ${last.date}: ${last.close:.0f} (${side} EMA${st.prof.ema_fast})'
-		}),
+			'last ${last.date}: ${stat_val(last.close, compact_stats)} (${side} EMA${st.prof.ema_fast})'
+		}, st.theme.fg),
 	]
 	mut sma_parts := []string{}
 	for p in st.prof.sma_periods {
 		if v := sma_last(closes, p) {
 			arrow := if last.close >= v { '↑' } else { '↓' }
-			sma_parts << 'SMA${p} ${v:.0f} ${arrow}'
+			sma_parts << 'SMA${p} ${stat_val(v, compact_stats)} ${arrow}'
 		}
 	}
-	stats << vtui.text_node(if sma_parts.len > 0 { sma_parts.join('   ') } else { 'SMA —' })
-	stats << vtui.text_node('EMA${st.prof.ema_fast}: ${ema_fast:.0f}  EMA${st.prof.ema_slow}: ${ema_slow:.0f}  ${trend}')
-	stats << vtui.text_node(cross_text)
+	stats << tnode(if sma_parts.len > 0 {
+		sma_parts.join(if st.term_w < 72 { ' ' } else { '   ' })
+	} else {
+		'SMA —'
+	}, st.theme.fg)
+	stats << tnode('EMA${st.prof.ema_fast}: ${stat_val(ema_fast, compact_stats)}  EMA${st.prof.ema_slow}: ${stat_val(ema_slow, compact_stats)}  ${trend}', st.theme.fg)
+	stats << tnode(cross_text, st.theme.fg)
 	cw, chh, show_side := chart_dims(st.term_w, st.term_h)
 	ema_fast_s := last_n(ema_series(closes, st.prof.ema_fast), st.prof.chart_days)
 	ema_slow_s := last_n(ema_series(closes, st.prof.ema_slow), st.prof.chart_days)
@@ -156,15 +224,19 @@ fn build_tree(st &TuiState) vtui.Node {
 			has_fg: true
 		},
 	]
+	tabs_node := tabs_line_node(st)
+	chart_node := vtui.chart_multi_node_t(series, cw, chh, st.theme)
+	spark_node := vtui.sparkline_node_t(window, cw, st.theme)
 	main_col := vtui.container_node(vtui.Layout{
 		direction: .column
 		grow:      1
+		shrink:    1
 		padding:   1
 		gap:       1
 	}, [
-		vtui.tabs_node_t(st.tabs, st.theme),
-		vtui.chart_multi_node_t(series, cw, chh, st.theme),
-		vtui.sparkline_node_t(window, cw, st.theme),
+		tabs_node,
+		chart_node,
+		spark_node,
 		vtui.container_node(vtui.Layout{ direction: .column }, stats),
 	])
 
@@ -188,36 +260,67 @@ fn build_tree(st &TuiState) vtui.Node {
 	mut prof_title := vtui.text_node('PROFILE ${st.prof.name}')
 	prof_title.fg = st.theme.dim_fg
 	side_rows << prof_title
-	side_rows << vtui.text_node('SMA ${st.prof.sma_periods}')
-	side_rows << vtui.text_node('EMA ${st.prof.ema_fast}/${st.prof.ema_slow}')
+	side_rows << tnode('SMA ${st.prof.sma_periods}', st.theme.fg)
+	side_rows << tnode('EMA ${st.prof.ema_fast}/${st.prof.ema_slow}', st.theme.fg)
+	// Sidebar row budget: terminal rows minus bars and the two
+	// paddings (body + sidebar). Trim SYSINFO then SEASON lines
+	// from the bottom so the footer stays on screen when short.
+	avail := st.term_h - bar_h * 2 - 4
+	mut season := st.season_lines.clone()
+	mut sys_lines := sysinfo_lines()
+	mut total := (1 + st.symbols.len) + 3
+	if st.sr_lines.len > 0 {
+		total += 1 + st.sr_lines.len
+	}
+	if season.len > 0 {
+		total += 1 + season.len
+	}
+	total += 1 + sys_lines.len
+	for total > avail && sys_lines.len > 0 {
+		sys_lines.delete(sys_lines.len - 1)
+		total--
+	}
+	if sys_lines.len == 0 {
+		total--
+	}
+	for total > avail && season.len > 0 {
+		season.delete(season.len - 1)
+		total--
+		if season.len == 0 {
+			total--
+		}
+	}
 	if st.sr_lines.len > 0 {
 		mut sr_title := vtui.text_node('S&R')
 		sr_title.fg = st.theme.dim_fg
 		side_rows << sr_title
 		for line in st.sr_lines {
-			side_rows << vtui.text_node(line)
+			side_rows << tnode(line, st.theme.fg)
 		}
 	}
-	if st.season_lines.len > 0 {
+	if season.len > 0 {
 		mut season_title := vtui.text_node('SEASON top3')
 		season_title.fg = st.theme.dim_fg
 		side_rows << season_title
-		for line in st.season_lines {
-			side_rows << vtui.text_node(line)
+		for line in season {
+			side_rows << tnode(line, st.theme.fg)
 		}
 	}
-	mut sys_title := vtui.text_node('SYSINFO')
-	sys_title.fg = st.theme.dim_fg
-	side_rows << sys_title
-	for line in sysinfo_lines() {
-		side_rows << vtui.text_node(line)
+	if sys_lines.len > 0 {
+		mut sys_title := vtui.text_node('SYSINFO')
+		sys_title.fg = st.theme.dim_fg
+		side_rows << sys_title
+		for line in sys_lines {
+			side_rows << tnode(line, st.theme.fg)
+		}
 	}
 	sidebar := vtui.box(vtui.Layout{
 		direction: .column
-		width:     26
+		width:     if st.term_w < 72 { 20 } else { 26 }
 		padding:   1
 		gap:       0
-	}, tui.Color{ r: 40, g: 44, b: 52 }, side_rows)
+		align:     .stretch
+	}, bg_side, side_rows)
 
 	mut body_children := [main_col]
 	if show_side {
@@ -232,14 +335,26 @@ fn build_tree(st &TuiState) vtui.Node {
 
 	footer := vtui.box(vtui.Layout{
 		direction: .row
-		height:    3
-		padding:   1
+		height:    bar_h
+		padding:   bar_pad
 		align:     .center
 	}, st.theme.accent, [
-		vtui.help_node_t(['Ctrl+P palette', '1/2/3 profile', 'N/B symbol', 'Tab focus', 'Q quit'], st.theme),
+		vtui.help_node_t(if st.term_w < 72 {
+			['Ctrl+P palette', '1/2/3 profile', 'N/B symbol', 'Q quit']
+		} else {
+			['Ctrl+P palette', '1/2/3 profile', 'N/B symbol', 'Tab focus', 'Q quit']
+		}, st.theme),
 	])
 
 	mut palette := vtui.command_palette_node_t(st.palette, st.theme)
+	// When open, explicit width + solid bg so the palette paints a
+	// panel instead of letting chart text bleed through beside the
+	// items. When closed it must paint nothing at all.
+	if st.palette.is_open() {
+		palette.layout.width = if st.term_w >= 56 { 40 } else { st.term_w - 16 }
+		palette.bg = bg_root
+		palette.paint_bg = true
+	}
 	palette.layout.absolute = true
 	palette.layout.offset_x = if st.term_w >= 80 { 24 } else { 8 }
 	palette.layout.offset_y = if st.term_h >= 28 { 9 } else { 5 }
@@ -253,12 +368,12 @@ fn build_tree(st &TuiState) vtui.Node {
 	mut toast := vtui.toast_node_t(st.toast, toast_w, st.theme)
 	toast.layout.absolute = true
 	toast.layout.offset_x = if st.term_w >= 80 { 30 } else { 6 }
-	toast.layout.offset_y = 2
+	toast.layout.offset_y = if st.term_h <= 28 { 1 } else { 2 }
 
 	return vtui.box(vtui.Layout{
 		direction: .column
 		align:     .stretch
-	}, tui.Color{ r: 24, g: 24, b: 30 }, [header, body, footer, palette, toast])
+	}, bg_root, [header, body, footer, palette, toast])
 }
 
 // vtui-free alias kept local so build_tree reads naturally.
