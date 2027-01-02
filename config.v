@@ -21,11 +21,17 @@ pub mut:
 
 struct RawConfig {
 pub mut:
-	market       string                  @[json: 'market']
-	profile      string                  @[json: 'profile']
-	theme        string                  @[json: 'theme']
-	history_days int                     @[json: 'history_days']
-	profiles     map[string]RawProfile @[json: 'profiles']
+	// Field set mirrors oracle rawConfig (config.go) so a typed
+	// persist round-trip does not drop known user settings.
+	cache                string                @[json: 'cache']
+	market               string                @[json: 'market']
+	symbols              []string              @[json: 'symbols']
+	profile              string                @[json: 'profile']
+	theme                string                @[json: 'theme']
+	http_timeout_seconds int                   @[json: 'http_timeout_seconds']
+	history_days         int                   @[json: 'history_days']
+	profiles             map[string]RawProfile @[json: 'profiles']
+	keys                 map[string]string     @[json: 'keys']
 }
 
 // UserConfig is the loaded user configuration. Defaults follow

@@ -91,3 +91,109 @@ fn test_build_tree_empty_candles_loading() {
 	root := build_tree(st)
 	assert root.children.len == 5
 }
+
+fn test_build_theme_registry() {
+	dark := build_theme('dark')
+	assert dark.name == 'dark' && dark.dark && dark.label == 'Tokyo Night'
+	assert dark.theme.accent.r == 0x7A && dark.theme.accent.g == 0xA2 && dark.theme.accent.b == 0xF7
+	light := build_theme('light')
+	assert !light.dark && light.bg.r > 200
+	assert build_theme('nope').name == 'dark'
+	mono := build_theme('mono')
+	assert mono.bg.r == 0 && mono.bg.g == 0 && mono.bg.b == 0
+	assert theme_name_by_label('Dracula') == 'dracula'
+	assert theme_name_by_label('Nope') == 'dark'
+}
+
+fn test_suggestion_name_catalog() {
+	assert suggestion_name('crypto', 'BTC/IDR') == 'Bitcoin'
+	assert suggestion_name('idx', 'BBCA.JK') == 'Bank BCA'
+	assert suggestion_name('us', '^GSPC') == 'S&P 500'
+	assert suggestion_name('us', 'XXXX') == ''
+}
+
+fn test_spark_str_edges() {
+	assert spark_str([1.0, 2.0], 3) == ''
+	s := spark_str([0.0, 10.0], 4)
+	r := s.runes()
+	assert r.len == 4 && r[0] == `▁` && r[3] == `█`
+	assert spark_str([5.0, 5.0], 4).runes()[0] == `▁`
+}
+
+fn test_set_chart_days_clamp() {
+	mut st := &TuiState{
+		toast:      vtui.new_toast('x')
+		chart_days: 90
+	}
+	set_chart_days(mut st, 5)
+	assert st.chart_days == 90
+	set_chart_days(mut st, 120)
+	assert st.chart_days == 120
+	set_chart_days(mut st, 999)
+	assert st.chart_days == 120
+}
+
+fn test_open_close_tab_state() {
+	mut candles := []Candle{}
+	mut y := 2023
+	mut m := 1
+	mut d := 1
+	for i in 0 .. 120 {
+		ms := if m < 10 { '0${m}' } else { '${m}' }
+		ds := if d < 10 { '0${d}' } else { '${d}' }
+		candles << Candle{
+			date:   '${y}-${ms}-${ds}'
+			open:   100.0
+			high:   101.0
+			low:    99.0
+			close:  100.0 + f64(i % 13)
+			volume: 1000.0
+		}
+		d++
+		if d > days_in_month(y, m) {
+			d = 1
+			m++
+			if m > 12 {
+				m = 1
+				y++
+			}
+		}
+	}
+	mut st := &TuiState{
+		sym: Symbol{
+			market: 'crypto'
+			code:   'BTC'
+			quote:  'IDR'
+			native: 'BTCIDR'
+		}
+		prof:    profile_for('crypto')
+		symbols: ['BTC/IDR', 'ETH/IDR']
+		symbols_by_market: {
+			'crypto': ['BTC/IDR', 'ETH/IDR']
+		}
+		mem: {
+			'BTCIDR':  candles
+			'ETHIDR':  candles
+			'DOGEIDR': candles
+		}
+		tabs:       vtui.new_tabs_state(['Crypto', 'IDX', 'US'])
+		palette:    vtui.new_command_palette(['x'])
+		toast:      vtui.new_toast('x')
+		theme:      vtui.default_theme()
+		chart_days: 90
+	}
+	// Already-open symbol: activate only, no duplicate entry.
+	open_symbol_input(mut st, 'ETH/IDR')
+	assert st.symbols.len == 2 && st.sym.native == 'ETHIDR'
+	// New symbol: appended and loaded from session memory.
+	open_symbol_input(mut st, 'DOGE')
+	assert st.symbols.len == 3 && st.sym.native == 'DOGEIDR'
+	// Close active tab: neighbor at same position takes over.
+	close_tab(mut st)
+	assert st.symbols.len == 2 && st.sym.native == 'ETHIDR'
+	close_tab(mut st)
+	assert st.symbols.len == 1 && st.sym.native == 'BTCIDR'
+	// The last tab of a profile cannot be closed.
+	close_tab(mut st)
+	assert st.symbols.len == 1 && st.sym.native == 'BTCIDR'
+}

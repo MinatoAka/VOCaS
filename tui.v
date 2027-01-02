@@ -33,6 +33,18 @@ mut:
 	// switching back to a loaded symbol is instant, no refetch
 	// (oracle tabs keep their loaded report the same way).
 	mem map[string][]Candle
+	// spark_vals holds ≤24 sampled closes per symbol (chart
+	// window) computed once when candles enter mem, so sidebar
+	// sparklines are not remapped on every frame.
+	spark_vals map[string][]f64
+	// EMA chart cache (series + lasts), refreshed in
+	// refresh_stats; build_tree falls back to local compute
+	// when the key does not match (e.g. bare test states).
+	ema_key       string
+	ema_fast_s    []f64
+	ema_slow_s    []f64
+	ema_fast_last f64
+	ema_slow_last f64
 	// symbols_by_market holds each profile's open-tab symbol list
 	// (session entries, seeded from config on first visit);
 	// last_native remembers the active tab per market.
@@ -43,6 +55,9 @@ mut:
 	chart_days  int
 	sidebar_on  bool = true
 	leader      bool
+	// leader_ms is the tick elapsed when leader was pressed;
+	// leader expires after 3s like the oracle (keys.go).
+	leader_ms i64
 	// palette_mode selects the command set: main/symbol/theme/days.
 	palette_mode string = 'main'
 	theme_before string
@@ -225,6 +240,59 @@ fn spark_str(values []f64, width int) string {
 	return out
 }
 
+// sample_spark_vals reduces the chart-window closes to ≤24
+// evenly spaced samples for sidebar sparklines.
+fn sample_spark_vals(candles []Candle, chart_days int) []f64 {
+	closes := candles.map(it.close)
+	window := last_n(closes, chart_days)
+	if window.len <= 24 {
+		return window
+	}
+	mut out := []f64{}
+	for i in 0 .. 24 {
+		out << window[i * (window.len - 1) / 23]
+	}
+	return out
+}
+
+fn store_mem(mut st TuiState, native string, candles []Candle) {
+	st.mem[native] = candles
+	st.spark_vals[native] = sample_spark_vals(candles, st.chart_days)
+}
+
+fn ema_cache_key(st &TuiState) string {
+	mut ends := '0|0'
+	if st.candles.len > 0 {
+		first := st.candles[0].close
+		last := st.candles[st.candles.len - 1].close
+		ends = '${first:.4f}|${last:.4f}'
+	}
+	return '${st.candles.len}|${ends}|${st.chart_days}|${st.prof.ema_fast}|${st.prof.ema_slow}'
+}
+
+fn refresh_ema_cache(mut st TuiState) {
+	key := ema_cache_key(&st)
+	if key == st.ema_key {
+		return
+	}
+	closes := st.candles.map(it.close)
+	if closes.len == 0 {
+		st.ema_fast_s = []
+		st.ema_slow_s = []
+		st.ema_fast_last = 0.0
+		st.ema_slow_last = 0.0
+		st.ema_key = key
+		return
+	}
+	st.ema_fast_s = last_n(ema_series(closes, st.prof.ema_fast), st.chart_days)
+	st.ema_slow_s = last_n(ema_series(closes, st.prof.ema_slow), st.chart_days)
+	_, ef := ema_last_two(closes, st.prof.ema_fast)
+	_, es := ema_last_two(closes, st.prof.ema_slow)
+	st.ema_fast_last = ef
+	st.ema_slow_last = es
+	st.ema_key = key
+}
+
 fn cache_is_stale(st &TuiState) bool {
 	return cache_age_secs(st.sym.native) > i64(st.prof.cache_ttl_min) * 60
 }
@@ -293,8 +361,13 @@ fn set_chart_days(mut st TuiState, n int) {
 		return
 	}
 	st.chart_days = n
+	for native, candles in st.mem {
+		st.spark_vals[native] = sample_spark_vals(candles, n)
+	}
 	if st.cfg_path.len > 0 {
-		set_chart_days_cfg(st.cfg_path, profile_config_name(st.sym.market), n)
+		if !set_chart_days_cfg(st.cfg_path, profile_config_name(st.sym.market), n) {
+			add_log(mut st, 'chart days tidak disimpan')
+		}
 	}
 	add_log(mut st, 'chart days: ${n}')
 	st.toast.show('chart ${n} candle')
@@ -370,8 +443,17 @@ fn build_tree(st &TuiState) vtui.Node {
 		align:     .center
 	}, st.theme.accent, [title, subtitle])
 
-	_, ema_fast := vtui_ema_last_two(closes, st.prof.ema_fast)
-	_, ema_slow := vtui_ema_last_two(closes, st.prof.ema_slow)
+	mut ema_fast := 0.0
+	mut ema_slow := 0.0
+	if st.ema_key == ema_cache_key(st) && st.ema_key.len > 0 {
+		ema_fast = st.ema_fast_last
+		ema_slow = st.ema_slow_last
+	} else {
+		_, ef := vtui_ema_last_two(closes, st.prof.ema_fast)
+		_, es := vtui_ema_last_two(closes, st.prof.ema_slow)
+		ema_fast = ef
+		ema_slow = es
+	}
 	trend := ema_trend(closes, st.prof.ema_fast, st.prof.ema_slow)
 	kind, ago := cross_fresh(closes, st.prof.ema_fast)
 	side := if last.close >= ema_fast { 'above' } else { 'below' }
@@ -421,8 +503,15 @@ fn build_tree(st &TuiState) vtui.Node {
 		stats << tnode('steady ${st.steady_name} win ${st.steady_win:.0f}%', st.theme.fg)
 	}
 	cw, chh, show_side := chart_dims(st.term_w, st.term_h)
-	ema_fast_s := last_n(ema_series(closes, st.prof.ema_fast), st.chart_days)
-	ema_slow_s := last_n(ema_series(closes, st.prof.ema_slow), st.chart_days)
+	mut ema_fast_s := []f64{}
+	mut ema_slow_s := []f64{}
+	if st.ema_key == ema_cache_key(st) && st.ema_key.len > 0 {
+		ema_fast_s = st.ema_fast_s
+		ema_slow_s = st.ema_slow_s
+	} else {
+		ema_fast_s = last_n(ema_series(closes, st.prof.ema_fast), st.chart_days)
+		ema_slow_s = last_n(ema_series(closes, st.prof.ema_slow), st.chart_days)
+	}
 	series := [
 		vtui.ChartSeries{
 			label:  'close'
@@ -503,8 +592,8 @@ fn build_tree(st &TuiState) vtui.Node {
 		mut row := vtui.text_node(plain)
 		row.fg = fg
 		row.bold = active
-		if s2.native in st.mem {
-			vals := last_n(st.mem[s2.native].map(it.close), st.chart_days)
+		if s2.native in st.spark_vals {
+			vals := st.spark_vals[s2.native]
 			spark_w := inner_w - plain.len - 1
 			spark := spark_str(vals, spark_w)
 			if spark.len > 0 {
@@ -687,7 +776,7 @@ fn start_refresh(mut st TuiState, force bool) {
 		if cached := load_cache_fresh(path, st.prof.cache_ttl_min) {
 			if cached.len >= 30 {
 				st.candles = cached
-				st.mem[native] = cached
+				store_mem(mut st, native, cached)
 				st.source = 'cache disk'
 				st.task = none
 				st.task_native = native
@@ -744,6 +833,7 @@ fn refresh_stats(mut st TuiState) {
 	st.season_lines = []
 	st.steady_name = ''
 	st.steady_win = 0.0
+	refresh_ema_cache(mut st)
 	if st.candles.len == 0 {
 		return
 	}
@@ -1023,7 +1113,9 @@ fn open_symbol_input(mut st TuiState, raw string) {
 	load_symbol(mut st, sym, st.prof)
 	add_log(mut st, 'buka ${entry}')
 	if st.cfg_path.len > 0 {
-		merge_symbols_cfg(st.cfg_path, sym.market, [entry])
+		if !merge_symbols_cfg(st.cfg_path, sym.market, [entry]) {
+			add_log(mut st, 'simbol tidak disimpan: ${entry}')
+		}
 	}
 }
 
@@ -1050,7 +1142,9 @@ fn close_tab(mut st TuiState) {
 	load_symbol(mut st, s2, st.prof)
 	add_log(mut st, 'tutup ${removed}')
 	if st.cfg_path.len > 0 {
-		remove_symbol_cfg(st.cfg_path, st.sym.market, removed)
+		if !remove_symbol_cfg(st.cfg_path, st.sym.market, removed) {
+			add_log(mut st, 'simbol tidak dihapus dari config: ${removed}')
+		}
 	}
 	st.toast.show('tab ${removed} ditutup')
 }
@@ -1086,7 +1180,9 @@ fn run_mode_action(mut st TuiState, cmd string) {
 			name := theme_name_by_label(label)
 			apply_theme_name(mut st, name)
 			if st.cfg_path.len > 0 {
-				save_theme_cfg(st.cfg_path, name)
+				if !save_theme_cfg(st.cfg_path, name) {
+					add_log(mut st, 'tema tidak disimpan: ${name}')
+				}
 			}
 			add_log(mut st, 'tema: ${label}')
 			st.toast.show('tema: ${label}')
@@ -1141,11 +1237,15 @@ fn run_main_action(mut st TuiState, cmd string) {
 
 fn tui_tick(mut st TuiState, elapsed i64) bool {
 	mut dirty := false
+	if st.leader && elapsed - st.leader_ms > 3000 {
+		st.leader = false
+		dirty = true
+	}
 	if task := st.task {
 		if task.is_done() {
 			if res := task.poll() {
 				if res.len > 0 {
-					st.mem[st.task_native] = res
+					store_mem(mut st, st.task_native, res)
 					if st.task_native == st.sym.native {
 						st.candles = res
 						st.source = if st.sym.market == 'crypto' { 'Indodax' } else { 'Yahoo' }
@@ -1369,6 +1469,7 @@ fn tui_key(mut st TuiState, e &tui.Event) bool {
 	}
 	if e.code == .x && e.modifiers.has(.ctrl) {
 		st.leader = true
+		st.leader_ms = st.last_ms
 		return true
 	}
 	if e.code == .p && e.modifiers.has(.ctrl) {
@@ -1478,6 +1579,7 @@ pub fn run_tui(sym Symbol, prof Profile, days int, theme_name string, cfg UserCo
 		}
 		last_native: {}
 		mem:         {}
+		spark_vals:  {}
 		chart_days:  if prof.chart_days > 0 { prof.chart_days } else { 90 }
 		term_w:      if tw > 0 { tw } else { 80 }
 		term_h:      if th > 0 { th } else { 24 }

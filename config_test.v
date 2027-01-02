@@ -28,3 +28,39 @@ fn test_user_config_overrides() {
 	assert stock.ema_slow == 60 && stock.ema_fast == 20
 	os.rm(path) or {}
 }
+
+fn test_persist_roundtrip_preserves_fields() {
+	dir := os.join_path(os.temp_dir(), 'vocas_persist_test')
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'config.json')
+	os.write_file(path, '{"market":"crypto","profile":"crypto","theme":"dark","history_days":1855,"http_timeout_seconds":9,"keys":{"leader":"ctrl+z"},"profiles":{"crypto":{"symbols":["BTC/IDR"],"chart_days":90},"stock":{"symbols":["BBCA.JK"]}}}') or {
+		panic(err)
+	}
+	assert save_theme_cfg(path, 'nord')
+	assert set_chart_days_cfg(path, 'crypto', 120)
+	assert merge_symbols_cfg(path, 'crypto', ['DOGE/IDR', 'BTC/IDR'])
+	assert merge_symbols_cfg(path, 'idx', ['BBCA'])
+	raw := load_raw(path) or { panic('load_raw after persist') }
+	assert raw.theme == 'nord'
+	assert raw.profile == 'crypto'
+	assert raw.http_timeout_seconds == 9
+	assert raw.keys['leader'] == 'ctrl+z'
+	assert raw.profiles['crypto'].chart_days == 120
+	assert raw.profiles['crypto'].symbols == ['BTC/IDR', 'DOGE/IDR']
+	// idx dedupe is by parsed native: BBCA == BBCA.JK
+	assert raw.profiles['stock'].symbols.len == 1
+	assert merge_symbols_cfg(path, 'idx', ['BBCA.JK'])
+	raw2 := load_raw(path) or { panic('load_raw 2') }
+	assert raw2.profiles['stock'].symbols.len == 1
+	assert remove_symbol_cfg(path, 'crypto', 'DOGE/IDR')
+	raw3 := load_raw(path) or { panic('load_raw 3') }
+	assert raw3.profiles['crypto'].symbols == ['BTC/IDR']
+	// decoded-broken file must never be overwritten
+	bad := os.join_path(dir, 'bad.json')
+	os.write_file(bad, '{broken') or { panic(err) }
+	assert !save_theme_cfg(bad, 'light')
+	assert os.read_file(bad) or { '' } == '{broken'
+}
