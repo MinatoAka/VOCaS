@@ -26,5 +26,5 @@ fn test_user_config_overrides() {
 	assert crypto.ema_slow == 50 && crypto.cache_ttl_min == 5
 	stock := profile_from_config(cfg, 'idx')
 	assert stock.ema_slow == 60 && stock.ema_fast == 20
-	os.rm(path)
+	os.rm(path) or {}
 }

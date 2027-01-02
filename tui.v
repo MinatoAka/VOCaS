@@ -419,7 +419,7 @@ fn run_palette_action(mut st TuiState, cmd string) {
 		return
 	}
 	if cmd == 'Clear cache' {
-		os.rm(cache_file_path(st.sym.native))
+		os.rm(cache_file_path(st.sym.native)) or {}
 		st.toast.show('Cache cleared — refreshing')
 		start_refresh(mut st, false)
 		return
