@@ -23,13 +23,6 @@ mut:
 	days    int
 }
 
-fn fmt_int(v ?f64) string {
-	if x := v {
-		return '${x:.0f}'
-	}
-	return 'n/a'
-}
-
 fn last_n(closes []f64, n int) []f64 {
 	if closes.len <= n {
 		return closes
