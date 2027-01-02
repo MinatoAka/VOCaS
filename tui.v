@@ -74,6 +74,13 @@ mut:
 	source      string
 	steady_name string
 	steady_win  f64
+	// Parallel display data for the report pane: S&R distance %
+	// and seasonality mean % per rendered line, plus season
+	// header/bullet strings built in refresh_stats.
+	sr_dists       []f64
+	season_means   []f64
+	season_months  int
+	season_bullets []string
 	last_ms i64
 	days    int
 	cfg     UserConfig
@@ -373,6 +380,34 @@ fn set_chart_days(mut st TuiState, n int) {
 	st.toast.show('chart ${n} candle')
 }
 
+fn get_spaces(n int) string {
+	mut s := ''
+	for _ in 0 .. n {
+		s += ' '
+	}
+	return s
+}
+
+fn sp(text string, fg tui.Color) vtui.Span {
+	return vtui.Span{ text: text, fg: fg, has_fg: true }
+}
+
+fn spb(text string, fg tui.Color) vtui.Span {
+	return vtui.Span{ text: text, fg: fg, has_fg: true, bold: true }
+}
+
+// span_node builds a text node from styled runs (plain text is
+// the concatenation, so layout measures the full line).
+fn span_node(parts []vtui.Span) vtui.Node {
+	mut plain := ''
+	for p in parts {
+		plain += p.text
+	}
+	mut n := vtui.text_node(plain)
+	n.spans = parts
+	return n
+}
+
 // tabs_line_node renders the market tabs as one styled text row
 // (selected tab filled with the accent), instead of the boxed
 // three-row tabs widget.
@@ -389,8 +424,8 @@ fn tabs_line_node(st &TuiState) vtui.Node {
 		if i == st.tabs.selected {
 			spans << vtui.Span{
 				text:   name
-				fg:     st.theme.accent_fg
-				bg:     st.theme.accent
+				fg:     st.theme.accent
+				bg:     st.bg_side
 				has_fg: true
 				has_bg: true
 				bold:   true
@@ -413,35 +448,43 @@ fn build_tree(st &TuiState) vtui.Node {
 		Candle{ date: '-', close: 0.0 }
 	}
 	title_text := if st.sym.market == 'crypto' {
-		'VOCaS — ${st.sym.display()}'
+		st.sym.display()
 	} else {
 		cname := suggestion_name(st.sym.market, st.sym.native)
 		if cname.len > 0 {
-			'VOCaS — ${cname} (${st.sym.display()})'
+			'${cname} (${st.sym.display()})'
 		} else {
-			'VOCaS — ${st.sym.display()}'
+			st.sym.display()
 		}
 	}
 	mut title := vtui.text_node(title_text)
-	title.fg = st.theme.accent_fg
+	title.fg = st.theme.fg
 	title.bold = true
 	source_id := if st.sym.market == 'crypto' { 'Indodax' } else { 'Yahoo' }
-	// Short terminals get single-row bars so the body (and footer)
-	// fits on screen; taller terminals keep the padded bands.
-	compact_bars := st.term_h <= 28
-	bar_h := if compact_bars { 1 } else { 3 }
-	bar_pad := if compact_bars { 0 } else { 1 }
+	// Header/footer are single rows on the root background at
+	// every height: full accent bands put white text on a light
+	// accent color (poor contrast) and waste vertical space.
+	bar_h := 1
+	bar_pad := 0
 	compact_stats := st.term_w < 100
 	bg_root := st.bg_root
 	bg_side := st.bg_side
-	mut subtitle := vtui.text_node(' ${source_id} · profile ${st.prof.name}')
-	subtitle.fg = st.theme.accent_fg
+	mut brand := vtui.text_node('◆ VOCaS')
+	brand.fg = st.theme.accent
+	brand.bold = true
+	mut header_children := [brand, tabs_line_node(st), title]
+	if st.term_w >= 72 {
+		mut subtitle := vtui.text_node('${source_id} · profile ${st.prof.name}')
+		subtitle.fg = st.theme.dim_fg
+		header_children << subtitle
+	}
 	header := vtui.box(vtui.Layout{
 		direction: .row
 		height:    bar_h
 		padding:   bar_pad
+		gap:       2
 		align:     .center
-	}, st.theme.accent, [title, subtitle])
+	}, bg_root, header_children)
 
 	mut ema_fast := 0.0
 	mut ema_slow := 0.0
@@ -457,50 +500,112 @@ fn build_tree(st &TuiState) vtui.Node {
 	trend := ema_trend(closes, st.prof.ema_fast, st.prof.ema_slow)
 	kind, ago := cross_fresh(closes, st.prof.ema_fast)
 	side := if last.close >= ema_fast { 'above' } else { 'below' }
-	cross_text := if kind.len > 0 {
-		'Cross ${kind} ${ago} bar(s) ago'
+	// The cross line is built with the report lines below.
+	// Report lines, grouped with blank separators and semantic
+	// colors (labels bold/dim, arrows and distances up/down).
+	sep := if st.term_w < 72 { ' ' } else { '   ' }
+	mut stats := []vtui.Node{}
+	if st.candles.len == 0 {
+		stats << tnode('Loading ${st.sym.native}…', st.theme.fg)
 	} else {
-		'Cross none (5 bars)'
-	}
-	mut stats := [
-		tnode(if st.candles.len == 0 {
-			'Loading ${st.sym.native}…'
+		mut price_parts := [spb(stat_val(last.close, compact_stats), st.theme.fg)]
+		if st.candles.len > 1 {
+			prev := st.candles[st.candles.len - 2].close
+			if prev > 0 {
+				change_pct := (last.close - prev) / prev * 100.0
+				ccol := if change_pct >= 0 { st.up_color } else { st.down_color }
+				price_parts << sp('  (${signed1(change_pct)}%)', ccol)
+			}
+		}
+		stats << span_node(price_parts)
+		mut src := st.source
+		if src.len == 0 {
+			src = 'cache'
+		}
+		stats << tnode('${src} · umur ${cache_age_str(st.sym.native)} · ${st.candles.len} candles · ${st.candles[0].date}..${last.date}', st.theme.dim_fg)
+		stats << vtui.text_node('')
+		mut sma_spans := [spb('SMA ', st.theme.fg)]
+		for i, p in st.prof.sma_periods {
+			if i > 0 {
+				sma_spans << sp(sep, st.theme.fg)
+			}
+			if v := sma_last(closes, p) {
+				arrow := if last.close >= v { '↑' } else { '↓' }
+				acol := if last.close >= v { st.up_color } else { st.down_color }
+				sma_spans << sp('${p} ${stat_val(v, compact_stats)} ', st.theme.fg)
+				sma_spans << sp(arrow, acol)
+			} else {
+				sma_spans << sp('${p} n/a', st.theme.dim_fg)
+			}
+		}
+		stats << span_node(sma_spans)
+		trend_col := if trend == 'Bullish' {
+			st.up_color
+		} else if trend == 'Bearish' {
+			st.down_color
 		} else {
-			'last ${last.date}: ${stat_val(last.close, compact_stats)} (${side} EMA${st.prof.ema_fast})'
-		}, st.theme.fg),
-	]
-	mut sma_parts := []string{}
-	for p in st.prof.sma_periods {
-		if v := sma_last(closes, p) {
-			arrow := if last.close >= v { '↑' } else { '↓' }
-			sma_parts << 'SMA${p} ${stat_val(v, compact_stats)} ${arrow}'
+			st.theme.dim_fg
 		}
-	}
-	stats << tnode(if sma_parts.len > 0 {
-		sma_parts.join(if st.term_w < 72 { ' ' } else { '   ' })
-	} else {
-		'SMA —'
-	}, st.theme.fg)
-	stats << tnode('EMA${st.prof.ema_fast}: ${stat_val(ema_fast, compact_stats)}  EMA${st.prof.ema_slow}: ${stat_val(ema_slow, compact_stats)}  ${trend}', st.theme.fg)
-	stats << tnode(cross_text, st.theme.fg)
-	if st.candles.len > 0 {
-		stats << tnode('O ${stat_val(last.open, compact_stats)}  H ${stat_val(last.high, compact_stats)}  L ${stat_val(last.low, compact_stats)}  Vol ${stat_val(last.volume, compact_stats)}', st.theme.fg)
-		stats << tnode('${st.candles.len} candles · ${st.candles[0].date}..${last.date}', st.theme.fg)
-	}
-	if st.sr_lines.len > 0 {
-		stats << tnode('S&R', st.theme.dim_fg)
-		for line in st.sr_lines {
-			stats << tnode(line, st.theme.fg)
+		stats << span_node([
+			spb('EMA ', st.theme.fg),
+			sp('${st.prof.ema_fast} ${stat_val(ema_fast, compact_stats)}${sep}${st.prof.ema_slow} ${stat_val(ema_slow, compact_stats)}  tren ', st.theme.fg),
+			sp(trend, trend_col),
+		])
+		if kind.len > 0 {
+			when := if ago == 0 { 'candle terakhir' } else { '${ago} candle lalu' }
+			side_word := if side == 'above' { 'atas' } else { 'bawah' }
+			ccol2 := if kind == 'death' { st.down_color } else { st.up_color }
+			stats << tnode('Cross ${kind} · ${when} · harga di ${side_word} EMA${st.prof.ema_fast}', ccol2)
+		} else {
+			stats << tnode('Cross — (tidak ada cross fresh)', st.theme.dim_fg)
 		}
-	}
-	if st.season_lines.len > 0 {
-		stats << tnode('SEASON', st.theme.dim_fg)
-		for line in st.season_lines {
-			stats << tnode(line, st.theme.fg)
+		stats << span_node([
+			sp('O ', st.theme.dim_fg),
+			sp('${stat_val(last.open, compact_stats)}  ', st.theme.fg),
+			sp('H ', st.theme.dim_fg),
+			sp('${stat_val(last.high, compact_stats)}  ', st.theme.fg),
+			sp('L ', st.theme.dim_fg),
+			sp('${stat_val(last.low, compact_stats)}  ', st.theme.fg),
+			sp('Vol ', st.theme.dim_fg),
+			sp('${stat_val(last.volume, compact_stats)}', st.theme.fg),
+		])
+		stats << vtui.text_node('')
+		mut sr_head := 'S&R mingguan · ${st.prof.sr_weeks} minggu · tol ${st.prof.sr_tol_pct:.1f}%'
+		if st.prof.sr_cluster_pct > 0 {
+			sr_head += ' · cluster ${st.prof.sr_cluster_pct:.1f}%'
 		}
-	}
-	if st.steady_win > 0 && st.steady_name.len > 0 {
-		stats << tnode('steady ${st.steady_name} win ${st.steady_win:.0f}%', st.theme.fg)
+		mut srh := tnode(sr_head, st.theme.accent)
+		srh.bold = true
+		stats << srh
+		if st.sr_lines.len > 0 {
+			for i, line in st.sr_lines {
+				mut dcol := st.theme.fg
+				if i < st.sr_dists.len {
+					dcol = if st.sr_dists[i] >= 0 { st.up_color } else { st.down_color }
+				}
+				stats << tnode(line, dcol)
+			}
+		} else {
+			stats << tnode('  n/a (butuh >=10 minggu)', st.theme.dim_fg)
+		}
+		stats << vtui.text_node('')
+		mut seah := tnode('Seasonality · ${st.prof.season_years} tahun · ${st.season_months} bulan', st.theme.accent)
+		seah.bold = true
+		stats << seah
+		if st.season_lines.len > 0 {
+			for i, line in st.season_lines {
+				mut scol := st.theme.fg
+				if i < st.season_means.len {
+					scol = if st.season_means[i] >= 0 { st.up_color } else { st.down_color }
+				}
+				stats << tnode(line, scol)
+			}
+		} else {
+			stats << tnode('  n/a (butuh >=365 candle)', st.theme.dim_fg)
+		}
+		for b in st.season_bullets {
+			stats << tnode('· ${b}', st.theme.fg)
+		}
 	}
 	cw, chh, show_side := chart_dims(st.term_w, st.term_h)
 	mut ema_fast_s := []f64{}
@@ -517,19 +622,22 @@ fn build_tree(st &TuiState) vtui.Node {
 			label:  'close'
 			values: window
 			dots:   true
+			fg:     st.theme.accent
+			has_fg: true
 		},
 		vtui.ChartSeries{
 			label:  'EMA${st.prof.ema_fast}'
 			values: ema_fast_s
+			fg:     st.up_color
+			has_fg: true
 		},
 		vtui.ChartSeries{
 			label:  'EMA${st.prof.ema_slow}'
 			values: ema_slow_s
-			fg:     st.theme.dim_fg
+			fg:     st.warn_color
 			has_fg: true
 		},
 	]
-	tabs_node := tabs_line_node(st)
 	chart_node := vtui.chart_multi_node_t(series, cw, chh, st.theme)
 	spark_node := vtui.sparkline_node_t(window, cw, st.theme)
 	// Report-lines viewport: everything below the chart scrolls
@@ -560,7 +668,6 @@ fn build_tree(st &TuiState) vtui.Node {
 		padding:   1
 		gap:       1
 	}, [
-		tabs_node,
 		chart_node,
 		spark_node,
 		vtui.container_node(vtui.Layout{ direction: .column }, visible_stats),
@@ -572,7 +679,13 @@ fn build_tree(st &TuiState) vtui.Node {
 	// the main pane, not stacked here. Budget trimming drops
 	// lines lowest-priority first (LOG > CACHE > SYSINFO; tabs
 	// never drop) so the footer stays on screen when short.
-	side_w := if st.term_w < 72 { 20 } else { 26 }
+	mut side_w := st.term_w / 4
+	if side_w < 20 {
+		side_w = 20
+	}
+	if side_w > 30 {
+		side_w = 30
+	}
 	inner_w := side_w - 2
 	mut sec_headers := []string{}
 	mut sec_rows := [][]vtui.Node{}
@@ -659,6 +772,16 @@ fn build_tree(st &TuiState) vtui.Node {
 	for i in 0 .. sec_rows.len {
 		total += 1 + sec_rows[i].len
 	}
+	// Reserve one blank separator row between emitted sections.
+	mut present := 0
+	for i in 0 .. sec_rows.len {
+		if sec_rows[i].len > 0 {
+			present++
+		}
+	}
+	if present > 1 {
+		total += present - 1
+	}
 	for total > avail {
 		mut best := -1
 		mut best_drop := -2
@@ -681,10 +804,15 @@ fn build_tree(st &TuiState) vtui.Node {
 		}
 	}
 	mut side_rows := []vtui.Node{}
+	mut first_sec := true
 	for i in 0 .. sec_rows.len {
 		if sec_rows[i].len == 0 {
 			continue
 		}
+		if !first_sec {
+			side_rows << vtui.text_node('')
+		}
+		first_sec = false
 		if sec_headers[i].len > 0 {
 			mut h := vtui.text_node(sec_headers[i])
 			h.fg = st.theme.dim_fg
@@ -713,18 +841,21 @@ fn build_tree(st &TuiState) vtui.Node {
 		gap:       1
 	}, body_children)
 
+	note := '${profile_label_of(st.sym.market)} · adjusted ${if st.sym.market == 'crypto' { 'no' } else { 'yes' }}'
+	hints := (if st.term_w < 72 {
+		['Ctrl+P', '? help', 'Tab tab', 's sidebar', 'Q quit']
+	} else {
+		['Ctrl+P palette', '? help', 'Tab tab', 's sidebar', 'Q quit']
+	}).join(' · ')
+	mut footer_text := hints
+	if st.term_w - note.len - hints.len - 4 >= 2 {
+		footer_text = ' ${note}${get_spaces(st.term_w - note.len - hints.len - 4)}${hints} '
+	}
 	footer := vtui.box(vtui.Layout{
 		direction: .row
 		height:    bar_h
 		padding:   bar_pad
-		align:     .center
-	}, st.theme.accent, [
-		vtui.help_node_t(if st.term_w < 72 {
-			['Ctrl+P', '? help', 'Tab tab', 's sidebar', 'Q quit']
-		} else {
-			['Ctrl+P palette', '? help', 'Tab tab', 's sidebar', 'Q quit']
-		}, st.theme),
-	])
+	}, bg_root, [tnode(footer_text, st.theme.dim_fg)])
 
 	mut palette := vtui.command_palette_node_t(st.palette, st.theme)
 	// When open, explicit width + solid bg so the palette paints a
@@ -833,6 +964,10 @@ fn refresh_stats(mut st TuiState) {
 	st.season_lines = []
 	st.steady_name = ''
 	st.steady_win = 0.0
+	st.sr_dists = []
+	st.season_means = []
+	st.season_months = 0
+	st.season_bullets = []
 	refresh_ema_cache(mut st)
 	if st.candles.len == 0 {
 		return
@@ -843,19 +978,25 @@ fn refresh_stats(mut st TuiState) {
 	if sr_ok {
 		for i, r in resists {
 			mut line := 'R${i + 1} ${stat_val(r.price, compact)}'
+			mut dist := 0.0
 			if last_close > 0 {
-				line += ' (${signed1((r.price - last_close) / last_close * 100)}%)'
+				dist = (r.price - last_close) / last_close * 100
+				line += ' (${signed1(dist)}%)'
 			}
 			line += ' ${r.count}x'
 			st.sr_lines << line
+			st.sr_dists << dist
 		}
 		for i, s in supports {
 			mut line := 'S${i + 1} ${stat_val(s.price, compact)}'
+			mut dist := 0.0
 			if last_close > 0 {
-				line += ' (${signed1((s.price - last_close) / last_close * 100)}%)'
+				dist = (s.price - last_close) / last_close * 100
+				line += ' (${signed1(dist)}%)'
 			}
 			line += ' ${s.count}x'
 			st.sr_lines << line
+			st.sr_dists << dist
 		}
 	}
 	rows, _, season_ok := seasonality(st.candles, st.prof.season_years)
@@ -869,6 +1010,18 @@ fn refresh_stats(mut st TuiState) {
 				st.steady_win = r.win_pct
 			}
 		}
+		st.season_months = rows.len
+		if rows.len > 0 {
+			best := rows[0]
+			st.season_bullets << 'Paling cuan (mean): ${best.name} (${signed1(best.mean_pct)}%)'
+			if rows.len > 1 {
+				worst := rows[rows.len - 1]
+				st.season_bullets << 'Paling rugi (mean): ${worst.name} (${signed1(worst.mean_pct)}%)'
+			}
+			if st.steady_win > 0 && st.steady_name.len > 0 {
+				st.season_bullets << 'Paling konsisten (winrate): ${st.steady_name} (${st.steady_win:.0f}%)'
+			}
+		}
 		mut lim := rows.len
 		if lim > 3 {
 			lim = 3
@@ -876,6 +1029,7 @@ fn refresh_stats(mut st TuiState) {
 		for ri in 0 .. lim {
 			r := rows[ri]
 			st.season_lines << '${r.name} ${signed1(r.mean_pct)}% win ${r.win_pct:.0f}%'
+			st.season_means << r.mean_pct
 		}
 	}
 }
@@ -1362,9 +1516,10 @@ fn help_max_scroll(st &TuiState) int {
 // main_viewport_rows is how many report lines fit in the main
 // pane below chart/sparkline at the current terminal size.
 fn main_viewport_rows(st &TuiState) int {
-	bar_h := if st.term_h <= 28 { 1 } else { 3 }
 	_, chh, _ := chart_dims(st.term_w, st.term_h)
-	vp := (st.term_h - bar_h * 2 - 2) - (chh + 8)
+	// Body inner minus main padding (2) + chart block (chh+1)
+	// + two gaps + sparkline = chh + 6 fixed rows.
+	vp := (st.term_h - 2 - 2) - (chh + 6)
 	return if vp < 1 { 1 } else { vp }
 }
 
