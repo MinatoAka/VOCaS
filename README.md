@@ -120,8 +120,8 @@ the TUI scene shape.
   path, HTTP timeout) are not yet honored.
 - **Own cache format** under `~/.cache/vocas/` (not Go-compatible).
 - **Display-only differences:** the TUI is intentionally a modern
-  v-tui layout, not a visual clone of the Go Bubble Tea UI; at
-  30-row terminals the footer help row can be clipped.
+  v-tui layout (compact single-line stats, one-shot chart reveal),
+  not a visual clone of the Go Bubble Tea UI.
 - Inherits v-tui's platform limits: Linux/Termux supported,
   Windows best-effort, macOS untested.
 

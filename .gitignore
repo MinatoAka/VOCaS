@@ -1,2 +1,3 @@
 /vocas
 *.tmp.c
+/.vocas.v3cc.*/

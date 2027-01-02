@@ -112,9 +112,14 @@ fn build_tree(st &TuiState) vtui.Node {
 			'last ${last.date}: ${last.close:.0f} (${side} EMA${st.prof.ema_fast})'
 		}),
 	]
+	mut sma_parts := []string{}
 	for p in st.prof.sma_periods {
-		stats << vtui.text_node('SMA${p}: ${fmt_int(sma_last(closes, p))}')
+		if v := sma_last(closes, p) {
+			arrow := if last.close >= v { '↑' } else { '↓' }
+			sma_parts << 'SMA${p} ${v:.0f} ${arrow}'
+		}
 	}
+	stats << vtui.text_node(if sma_parts.len > 0 { sma_parts.join('   ') } else { 'SMA —' })
 	stats << vtui.text_node('EMA${st.prof.ema_fast}: ${ema_fast:.0f}  EMA${st.prof.ema_slow}: ${ema_slow:.0f}  ${trend}')
 	stats << vtui.text_node(cross_text)
 	main_col := vtui.container_node(vtui.Layout{
@@ -124,7 +129,7 @@ fn build_tree(st &TuiState) vtui.Node {
 		gap:       1
 	}, [
 		vtui.tabs_node_t(st.tabs, st.theme),
-		vtui.chart_state_node_t(st.chart, window, 48, 11, st.theme),
+		vtui.chart_state_node_t(st.chart, window, 48, 8, st.theme),
 		vtui.sparkline_node_t(window, 48, st.theme),
 		vtui.container_node(vtui.Layout{ direction: .column }, stats),
 	])
@@ -166,8 +171,8 @@ fn build_tree(st &TuiState) vtui.Node {
 
 	mut palette := vtui.command_palette_node_t(st.palette, st.theme)
 	palette.layout.absolute = true
-	palette.layout.offset_x = 18
-	palette.layout.offset_y = 4
+	palette.layout.offset_x = 24
+	palette.layout.offset_y = 9
 	mut toast := vtui.toast_node_t(st.toast, 46, st.theme)
 	toast.layout.absolute = true
 	toast.layout.offset_x = 30
@@ -240,9 +245,6 @@ fn tui_tick(mut st TuiState, elapsed i64) bool {
 	st.last_ms = elapsed
 	if st.chart.reveal < 1.0 {
 		st.chart.advance()
-		if st.chart.reveal >= 1.0 {
-			st.chart.set_reveal(0)
-		}
 		dirty = true
 	}
 	if st.toast.visible() {
