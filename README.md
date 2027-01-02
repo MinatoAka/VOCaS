@@ -30,6 +30,27 @@ application instead of a toy demo.
 > verified against it (see *Parity* below). Deliberate deviations
 > are listed under *Limitations*.
 
+## Built on v-tui — a real-world implementation
+
+VOCaS exists to prove [v-tui](https://github.com/MinatoAka/v-tui)
+outside toy demos: it is a complete rewrite of the Go terminal app
+[NewChronos](https://github.com/MinatoAka/NewChronos) in V, using
+v-tui as its only TUI layer. Framework pieces in daily use here:
+
+| v-tui feature | Where in VOCaS |
+|---------------|----------------|
+| App facade (`new_app`, `on_key`/`on_tick`/`on_resize`, `auto_focus`, `focus_ring`, `text_select`) | `tui.v` (`run_tui`, `build_tree`) |
+| Multi-series chart + sparkline | main chart (● close + EMA braille lines), sidebar sparklines |
+| Tabs, command palette, toast, help bar | market tabs, Ctrl+P palette, notifications, footer hints |
+| Theme (dark/light) | `config.json` theme + palette toggle |
+| Async `Task` refresh | background candle fetch, polled in `tui_tick` |
+| Cell-diff renderer + grapheme-aware text | everything, via the App |
+
+If you are evaluating v-tui for a real project, start here: the
+*Parity* section below documents how VOCaS's output was verified
+against the Go original, and this repo's history is a worked
+example of the framework's Stable API in production-shaped code.
+
 ## Quick start
 
 Build V from source first (there is no usable `v` package on
