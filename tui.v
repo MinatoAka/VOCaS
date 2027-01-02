@@ -78,9 +78,13 @@ mut:
 	// and seasonality mean % per rendered line, plus season
 	// header/bullet strings built in refresh_stats.
 	sr_dists       []f64
+	// sr_price_idx is the index of the current-price marker line
+	// inside sr_lines (-1 when absent), rendered accent bold.
+	sr_price_idx int = -1
 	season_means   []f64
 	season_months  int
 	season_bullets []string
+	season_max_abs f64
 	last_ms i64
 	days    int
 	cfg     UserConfig
@@ -380,6 +384,14 @@ fn set_chart_days(mut st TuiState, n int) {
 	st.toast.show('chart ${n} candle')
 }
 
+fn repeat_str(s string, n int) string {
+	mut out := ''
+	for _ in 0 .. n {
+		out += s
+	}
+	return out
+}
+
 fn get_spaces(n int) string {
 	mut s := ''
 	for _ in 0 .. n {
@@ -504,6 +516,7 @@ fn build_tree(st &TuiState) vtui.Node {
 	// Report lines, grouped with blank separators and semantic
 	// colors (labels bold/dim, arrows and distances up/down).
 	sep := if st.term_w < 72 { ' ' } else { '   ' }
+	rule_w := if st.term_w < 72 { 28 } else if st.term_w < 100 { 40 } else { 48 }
 	mut stats := []vtui.Node{}
 	if st.candles.len == 0 {
 		stats << tnode('Loading ${st.sym.native}…', st.theme.fg)
@@ -517,14 +530,15 @@ fn build_tree(st &TuiState) vtui.Node {
 				price_parts << sp('  (${signed1(change_pct)}%)', ccol)
 			}
 		}
+		price_parts << sp('  ${last.date}', st.theme.dim_fg)
 		stats << span_node(price_parts)
 		mut src := st.source
 		if src.len == 0 {
 			src = 'cache'
 		}
 		stats << tnode('${src} · umur ${cache_age_str(st.sym.native)} · ${st.candles.len} candles · ${st.candles[0].date}..${last.date}', st.theme.dim_fg)
-		stats << vtui.text_node('')
-		mut sma_spans := [spb('SMA ', st.theme.fg)]
+		stats << tnode(repeat_str('·', rule_w), st.theme.dim_fg)
+		mut sma_spans := [spb('SMA ', st.theme.accent)]
 		for i, p in st.prof.sma_periods {
 			if i > 0 {
 				sma_spans << sp(sep, st.theme.fg)
@@ -547,7 +561,7 @@ fn build_tree(st &TuiState) vtui.Node {
 			st.theme.dim_fg
 		}
 		stats << span_node([
-			spb('EMA ', st.theme.fg),
+			spb('EMA ', st.theme.accent),
 			sp('${st.prof.ema_fast} ${stat_val(ema_fast, compact_stats)}${sep}${st.prof.ema_slow} ${stat_val(ema_slow, compact_stats)}  tren ', st.theme.fg),
 			sp(trend, trend_col),
 		])
@@ -569,7 +583,7 @@ fn build_tree(st &TuiState) vtui.Node {
 			sp('Vol ', st.theme.dim_fg),
 			sp('${stat_val(last.volume, compact_stats)}', st.theme.fg),
 		])
-		stats << vtui.text_node('')
+		stats << tnode(repeat_str('·', rule_w), st.theme.dim_fg)
 		mut sr_head := 'S&R mingguan · ${st.prof.sr_weeks} minggu · tol ${st.prof.sr_tol_pct:.1f}%'
 		if st.prof.sr_cluster_pct > 0 {
 			sr_head += ' · cluster ${st.prof.sr_cluster_pct:.1f}%'
@@ -579,6 +593,14 @@ fn build_tree(st &TuiState) vtui.Node {
 		stats << srh
 		if st.sr_lines.len > 0 {
 			for i, line in st.sr_lines {
+				if i == st.sr_price_idx {
+					mut pn := tnode(line, st.theme.accent)
+					pn.bold = true
+					pn.bg = st.bg_side
+					pn.paint_bg = true
+					stats << pn
+					continue
+				}
 				mut dcol := st.theme.fg
 				if i < st.sr_dists.len {
 					dcol = if st.sr_dists[i] >= 0 { st.up_color } else { st.down_color }
@@ -588,23 +610,40 @@ fn build_tree(st &TuiState) vtui.Node {
 		} else {
 			stats << tnode('  n/a (butuh >=10 minggu)', st.theme.dim_fg)
 		}
-		stats << vtui.text_node('')
+		stats << tnode(repeat_str('·', rule_w), st.theme.dim_fg)
 		mut seah := tnode('Seasonality · ${st.prof.season_years} tahun · ${st.season_months} bulan', st.theme.accent)
 		seah.bold = true
 		stats << seah
 		if st.season_lines.len > 0 {
 			for i, line in st.season_lines {
 				mut scol := st.theme.fg
+				mut bar_n := 0
 				if i < st.season_means.len {
 					scol = if st.season_means[i] >= 0 { st.up_color } else { st.down_color }
+					if st.season_max_abs > 0 {
+						abs_mean := if st.season_means[i] < 0 { -st.season_means[i] } else { st.season_means[i] }
+						bar_n = int(abs_mean / st.season_max_abs * 8.0)
+					}
 				}
-				stats << tnode(line, scol)
+				if bar_n > 0 {
+					stats << span_node([sp(line, scol), sp('  ${repeat_str('█', bar_n)}', scol)])
+				} else {
+					stats << tnode(line, scol)
+				}
 			}
 		} else {
 			stats << tnode('  n/a (butuh >=365 candle)', st.theme.dim_fg)
 		}
 		for b in st.season_bullets {
 			stats << tnode('· ${b}', st.theme.fg)
+		}
+		if st.steady_win > 0 && st.steady_name.len > 0 {
+			donut := vtui.donut_node_t(st.steady_win / 100.0, 9, 3, st.theme)
+			stats << vtui.container_node(vtui.Layout{ direction: .row, justify: .center }, [donut])
+			mut dlbl := vtui.container_node(vtui.Layout{ direction: .row, justify: .center }, [
+				tnode(st.steady_name, st.theme.dim_fg),
+			])
+			stats << dlbl
 		}
 	}
 	cw, chh, show_side := chart_dims(st.term_w, st.term_h)
@@ -640,6 +679,12 @@ fn build_tree(st &TuiState) vtui.Node {
 	]
 	chart_node := vtui.chart_multi_node_t(series, cw, chh, st.theme)
 	spark_node := vtui.sparkline_node_t(window, cw, st.theme)
+	// Chart panel: subtle lighter box grouping price + volume.
+	chart_panel := vtui.box(vtui.Layout{
+		direction: .column
+		padding:   1
+		gap:       1
+	}, bg_side, [chart_node, spark_node])
 	// Report-lines viewport: everything below the chart scrolls
 	// (j/k), the chart itself stays fixed (oracle report pane).
 	viewport := main_viewport_rows(st)
@@ -668,8 +713,7 @@ fn build_tree(st &TuiState) vtui.Node {
 		padding:   1
 		gap:       1
 	}, [
-		chart_node,
-		spark_node,
+		chart_panel,
 		vtui.container_node(vtui.Layout{ direction: .column }, visible_stats),
 	])
 
@@ -705,6 +749,10 @@ fn build_tree(st &TuiState) vtui.Node {
 		mut row := vtui.text_node(plain)
 		row.fg = fg
 		row.bold = active
+		if active {
+			row.bg = st.bg_root
+			row.paint_bg = true
+		}
 		if s2.native in st.spark_vals {
 			vals := st.spark_vals[s2.native]
 			spark_w := inner_w - plain.len - 1
@@ -815,7 +863,8 @@ fn build_tree(st &TuiState) vtui.Node {
 		first_sec = false
 		if sec_headers[i].len > 0 {
 			mut h := vtui.text_node(sec_headers[i])
-			h.fg = st.theme.dim_fg
+			h.fg = st.theme.accent
+			h.bold = true
 			side_rows << h
 		}
 		for r in sec_rows[i] {
@@ -841,7 +890,14 @@ fn build_tree(st &TuiState) vtui.Node {
 		gap:       1
 	}, body_children)
 
-	note := '${profile_label_of(st.sym.market)} · adjusted ${if st.sym.market == 'crypto' { 'no' } else { 'yes' }}'
+	mut note := '${profile_label_of(st.sym.market)} · adjusted ${if st.sym.market == 'crypto' { 'no' } else { 'yes' }}'
+	if st.palette.is_open() {
+		note = 'PALETTE'
+	} else if st.help_open {
+		note = 'HELP'
+	} else if st.leader {
+		note = 'LEADER'
+	}
 	hints := (if st.term_w < 72 {
 		['Ctrl+P', '? help', 'Tab tab', 's sidebar', 'Q quit']
 	} else {
@@ -965,9 +1021,11 @@ fn refresh_stats(mut st TuiState) {
 	st.steady_name = ''
 	st.steady_win = 0.0
 	st.sr_dists = []
+	st.sr_price_idx = -1
 	st.season_means = []
 	st.season_months = 0
 	st.season_bullets = []
+	st.season_max_abs = 0.0
 	refresh_ema_cache(mut st)
 	if st.candles.len == 0 {
 		return
@@ -976,27 +1034,59 @@ fn refresh_stats(mut st TuiState) {
 	compact := st.term_w < 100
 	resists, supports, _, sr_ok := sr_block(st.candles, st.prof)
 	if sr_ok {
+		// Price ladder: all levels sorted by price descending
+		// (labels keep per-type numbering by proximity), with
+		// the current-price marker inserted at its true
+		// position instead of appended at the end.
+		mut lv_price := []f64{}
+		mut lv_count := []int{}
+		mut lv_label := []string{}
+		mut lv_dist := []f64{}
 		for i, r in resists {
-			mut line := 'R${i + 1} ${stat_val(r.price, compact)}'
-			mut dist := 0.0
-			if last_close > 0 {
-				dist = (r.price - last_close) / last_close * 100
-				line += ' (${signed1(dist)}%)'
-			}
-			line += ' ${r.count}x'
-			st.sr_lines << line
-			st.sr_dists << dist
+			lv_price << r.price
+			lv_count << r.count
+			lv_label << 'R${i + 1}'
+			lv_dist << if last_close > 0 { (r.price - last_close) / last_close * 100 } else { 0.0 }
 		}
 		for i, s in supports {
-			mut line := 'S${i + 1} ${stat_val(s.price, compact)}'
-			mut dist := 0.0
-			if last_close > 0 {
-				dist = (s.price - last_close) / last_close * 100
-				line += ' (${signed1(dist)}%)'
+			lv_price << s.price
+			lv_count << s.count
+			lv_label << 'S${i + 1}'
+			lv_dist << if last_close > 0 { (s.price - last_close) / last_close * 100 } else { 0.0 }
+		}
+		mut order := []int{}
+		for i in 0 .. lv_price.len {
+			order << i
+		}
+		for i in 1 .. order.len {
+			mut j := i
+			for j > 0 && lv_price[order[j - 1]] < lv_price[order[j]] {
+				tmp := order[j - 1]
+				order[j - 1] = order[j]
+				order[j] = tmp
+				j--
 			}
-			line += ' ${s.count}x'
+		}
+		mut price_inserted := false
+		for oi in order {
+			if !price_inserted && last_close > 0 && lv_price[oi] <= last_close {
+				st.sr_price_idx = st.sr_lines.len
+				st.sr_lines << '▸ harga ${stat_val(last_close, compact)}'
+				st.sr_dists << 0.0
+				price_inserted = true
+			}
+			mut line := '${lv_label[oi]} ${stat_val(lv_price[oi], compact)}'
+			if last_close > 0 {
+				line += ' (${signed1(lv_dist[oi])}%)'
+			}
+			line += ' ${lv_count[oi]}x'
 			st.sr_lines << line
-			st.sr_dists << dist
+			st.sr_dists << lv_dist[oi]
+		}
+		if !price_inserted && last_close > 0 {
+			st.sr_price_idx = st.sr_lines.len
+			st.sr_lines << '▸ harga ${stat_val(last_close, compact)}'
+			st.sr_dists << 0.0
 		}
 	}
 	rows, _, season_ok := seasonality(st.candles, st.prof.season_years)
@@ -1022,14 +1112,14 @@ fn refresh_stats(mut st TuiState) {
 				st.season_bullets << 'Paling konsisten (winrate): ${st.steady_name} (${st.steady_win:.0f}%)'
 			}
 		}
-		mut lim := rows.len
-		if lim > 3 {
-			lim = 3
-		}
-		for ri in 0 .. lim {
+		for ri in 0 .. rows.len {
 			r := rows[ri]
 			st.season_lines << '${r.name} ${signed1(r.mean_pct)}% win ${r.win_pct:.0f}%'
 			st.season_means << r.mean_pct
+			abs_mean := if r.mean_pct < 0 { -r.mean_pct } else { r.mean_pct }
+			if abs_mean > st.season_max_abs {
+				st.season_max_abs = abs_mean
+			}
 		}
 	}
 }
@@ -1061,6 +1151,7 @@ fn load_symbol(mut st TuiState, sym2 Symbol, prof2 Profile) {
 	st.season_lines = []
 	st.steady_name = ''
 	st.steady_win = 0.0
+	st.sr_price_idx = -1
 	start_refresh(mut st, false)
 }
 
@@ -1517,9 +1608,9 @@ fn help_max_scroll(st &TuiState) int {
 // pane below chart/sparkline at the current terminal size.
 fn main_viewport_rows(st &TuiState) int {
 	_, chh, _ := chart_dims(st.term_w, st.term_h)
-	// Body inner minus main padding (2) + chart block (chh+1)
-	// + two gaps + sparkline = chh + 6 fixed rows.
-	vp := (st.term_h - 2 - 2) - (chh + 6)
+	// Body inner minus main padding (2) + chart panel (padding 2
+	// + chart block chh+1 + gap + sparkline) + gap = chh + 8.
+	vp := (st.term_h - 2 - 2) - (chh + 8)
 	return if vp < 1 { 1 } else { vp }
 }
 
