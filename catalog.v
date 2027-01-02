@@ -230,7 +230,12 @@ fn build_theme(name string) BuiltTheme {
 	th.fg = hexcol(spec.text)
 	th.dim_fg = hexcol(spec.muted)
 	th.accent = hexcol(spec.accent)
-	th.accent_fg = tui.Color{ r: 255, g: 255, b: 255 }
+	// Text on accent-filled widgets (toast) must contrast with
+	// the accent itself: light accents (Tokyo Night, Dracula)
+	// need dark text, deep accents keep white.
+	acc := hexcol(spec.accent)
+	lum := 0.299 * f64(acc.r) + 0.587 * f64(acc.g) + 0.114 * f64(acc.b)
+	th.accent_fg = if lum > 150 { tui.Color{ r: 31, g: 36, b: 48 } } else { tui.Color{ r: 255, g: 255, b: 255 } }
 	th.border = hexcol(spec.border)
 	th.bg = hexcol(spec.statusbg)
 	return BuiltTheme{

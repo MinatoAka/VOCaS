@@ -99,12 +99,27 @@ mut:
 // the last known terminal size so the layout stays usable on
 // narrow phone terminals (sidebar hides below 64 columns).
 fn chart_dims(term_w int, term_h int) (int, int, bool) {
-	mut w := 48
-	if term_w < 72 {
-		w = 32
+	// Chart width scales with the space left after the sidebar
+	// (estimated like the sidebar itself), instead of a fixed
+	// 48 columns that leaves wide terminals half empty.
+	mut side_est := 0
+	if term_w >= 64 {
+		mut s := term_w / 4
+		if s < 20 {
+			s = 20
+		}
+		if s > 30 {
+			s = 30
+		}
+		side_est = s
 	}
-	if term_w < 56 {
+	avail := term_w - side_est - 8
+	mut w := avail * 4 / 5
+	if w < 24 {
 		w = 24
+	}
+	if w > 90 {
+		w = 90
 	}
 	h := if term_h <= 22 { 4 } else if term_h < 30 { 6 } else { 8 }
 	return w, h, term_w >= 64
@@ -154,19 +169,23 @@ fn sysinfo_lines() []string {
 	return lines
 }
 
-// stat_val formats a stat number; compact mode abbreviates large
-// IDR values (883085000 -> 883M, 1221512285 -> 1.22B) so the stats
-// block fits narrow terminals next to the sidebar.
+// stat_val formats a stat number; compact mode abbreviates
+// large values with decimals so nothing collapses to a bare
+// "1M" (883085000 -> 883.1M, 1221512285 -> 1.22B, 1500 -> 1.5K)
+// and the stats block fits narrow terminals next to the sidebar.
 fn stat_val(v f64, compact bool) string {
 	if !compact {
 		return '${v:.0f}'
 	}
 	a := if v < 0.0 { -v } else { v }
 	if a >= 1e9 {
-		return '${v / 1e9:.1f}B'
+		return '${v / 1e9:.2f}B'
 	}
 	if a >= 1e6 {
-		return '${v / 1e6:.0f}M'
+		return '${v / 1e6:.1f}M'
+	}
+	if a >= 1e4 {
+		return '${v / 1e3:.1f}K'
 	}
 	return '${v:.0f}'
 }
@@ -536,12 +555,26 @@ fn build_tree(st &TuiState) vtui.Node {
 		if src.len == 0 {
 			src = 'cache'
 		}
-		stats << tnode('${src} · umur ${cache_age_str(st.sym.native)} · ${st.candles.len} candles · ${st.candles[0].date}..${last.date}', st.theme.dim_fg)
+		if st.term_w < 72 {
+			stats << tnode('${src} · umur ${cache_age_str(st.sym.native)}', st.theme.dim_fg)
+			stats << tnode('${st.candles.len} candles · ${st.candles[0].date}..${last.date}', st.theme.dim_fg)
+		} else {
+			stats << tnode('${src} · umur ${cache_age_str(st.sym.native)} · ${st.candles.len} candles · ${st.candles[0].date}..${last.date}', st.theme.dim_fg)
+		}
 		stats << tnode(repeat_str('·', rule_w), st.theme.dim_fg)
+		// On narrow terminals the SMA line wraps after the second
+		// period (continuation indented to the label width) so
+		// decimal-compact values never clip.
+		mut sma_lines := []vtui.Node{}
 		mut sma_spans := [spb('SMA ', st.theme.accent)]
 		for i, p in st.prof.sma_periods {
 			if i > 0 {
-				sma_spans << sp(sep, st.theme.fg)
+				if st.term_w < 72 && i == 2 {
+					sma_lines << span_node(sma_spans)
+					sma_spans = [sp('    ', st.theme.fg)]
+				} else {
+					sma_spans << sp(sep, st.theme.fg)
+				}
 			}
 			if v := sma_last(closes, p) {
 				arrow := if last.close >= v { '↑' } else { '↓' }
@@ -552,7 +585,10 @@ fn build_tree(st &TuiState) vtui.Node {
 				sma_spans << sp('${p} n/a', st.theme.dim_fg)
 			}
 		}
-		stats << span_node(sma_spans)
+		sma_lines << span_node(sma_spans)
+		for ln in sma_lines {
+			stats << ln
+		}
 		trend_col := if trend == 'Bullish' {
 			st.up_color
 		} else if trend == 'Bearish' {
@@ -636,14 +672,6 @@ fn build_tree(st &TuiState) vtui.Node {
 		}
 		for b in st.season_bullets {
 			stats << tnode('· ${b}', st.theme.fg)
-		}
-		if st.steady_win > 0 && st.steady_name.len > 0 {
-			donut := vtui.donut_node_t(st.steady_win / 100.0, 9, 3, st.theme)
-			stats << vtui.container_node(vtui.Layout{ direction: .row, justify: .center }, [donut])
-			mut dlbl := vtui.container_node(vtui.Layout{ direction: .row, justify: .center }, [
-				tnode(st.steady_name, st.theme.dim_fg),
-			])
-			stats << dlbl
 		}
 	}
 	cw, chh, show_side := chart_dims(st.term_w, st.term_h)
@@ -924,7 +952,7 @@ fn build_tree(st &TuiState) vtui.Node {
 	}
 	palette.layout.absolute = true
 	palette.layout.offset_x = if st.term_w >= 80 { 24 } else { 8 }
-	palette.layout.offset_y = if st.term_h >= 28 { 9 } else { 5 }
+	palette.layout.offset_y = if st.term_h >= 32 { 9 } else if st.term_h >= 29 { 5 } else { 1 }
 	mut toast_w := 46
 	if st.term_w < 80 {
 		toast_w = st.term_w - 16

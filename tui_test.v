@@ -58,9 +58,9 @@ fn test_palette_commands_include_profiles_and_symbols() {
 	assert 'ETH/IDR · Ethereum · ethereum ether eth' !in scmds
 	assert 'DOGE/IDR · Dogecoin · dogecoin doge meme' in scmds
 	cw, chh, wide := chart_dims(100, 30)
-	assert cw == 48 && chh == 8 && wide
+	assert cw == 53 && chh == 8 && wide
 	cw2, chh2, wide2 := chart_dims(50, 20)
-	assert cw2 == 24 && chh2 == 4 && !wide2
+	assert cw2 == 33 && chh2 == 4 && !wide2
 }
 
 fn test_market_and_symbol_helpers() {
@@ -101,6 +101,9 @@ fn test_build_theme_registry() {
 	assert build_theme('nope').name == 'dark'
 	mono := build_theme('mono')
 	assert mono.bg.r == 0 && mono.bg.g == 0 && mono.bg.b == 0
+	// Light accents (Tokyo Night) need dark text on accent fills.
+	assert dark.theme.accent_fg.r == 31
+	assert light.theme.accent_fg.r == 255
 	assert theme_name_by_label('Dracula') == 'dracula'
 	assert theme_name_by_label('Nope') == 'dark'
 }
@@ -110,6 +113,16 @@ fn test_suggestion_name_catalog() {
 	assert suggestion_name('idx', 'BBCA.JK') == 'Bank BCA'
 	assert suggestion_name('us', '^GSPC') == 'S&P 500'
 	assert suggestion_name('us', 'XXXX') == ''
+}
+
+fn test_stat_val_compact_decimals() {
+	assert stat_val(873260000.0, true) == '873.3M'
+	assert stat_val(1234567890.0, true) == '1.23B'
+	assert stat_val(1234567.0, true) == '1.2M'
+	assert stat_val(1500.0, true) == '1500'
+	assert stat_val(15000.0, true) == '15.0K'
+	assert stat_val(999.0, true) == '999'
+	assert stat_val(873250000.0, false) == '873250000'
 }
 
 fn test_spark_str_edges() {
